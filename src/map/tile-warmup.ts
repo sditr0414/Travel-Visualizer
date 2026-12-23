@@ -33,7 +33,7 @@ interface WarmupTask {
 class MapTileWarmup {
   private readonly abort = new AbortController();
   private lastWarmAt = -Infinity;
-  private pending: { center: Coordinate; zoom: number } | null = null;
+  private pending: { center: Coordinate; zoom: number; fromZoom?: number } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private queue: WarmupTask[] = [];
   private queuedKeys = new Set<string>();
@@ -42,10 +42,10 @@ class MapTileWarmup {
 
   constructor(private readonly map: MapLibreMap) {}
 
-  warm(center: Coordinate, zoom: number): void {
+  warm(center: Coordinate, zoom: number, fromZoom?: number): void {
     if (this.abort.signal.aborted) return;
     if (!Number.isFinite(center.lng) || !Number.isFinite(center.lat) || !Number.isFinite(zoom)) return;
-    this.pending = { center: { ...center }, zoom };
+    this.pending = { center: { ...center }, zoom, fromZoom };
     if (this.timer !== null) return;
     const delay = WARMUP_INTERVAL_MS - (nowMs() - this.lastWarmAt);
     if (delay > 0) {
@@ -58,7 +58,7 @@ class MapTileWarmup {
 
   private flush(): void {
     if (this.abort.signal.aborted || !this.pending) return;
-    const { center, zoom } = this.pending;
+    const { center, zoom, fromZoom } = this.pending;
     this.pending = null;
     const now = nowMs();
     this.lastWarmAt = now;
@@ -66,7 +66,7 @@ class MapTileWarmup {
     const canvas = this.map.getCanvas();
     const width = Math.max(1, canvas.clientWidth || canvas.width || 1);
     const height = Math.max(1, canvas.clientHeight || canvas.height || 1);
-    const tasks = collectWarmupTasks(this.map, center, zoom, width, height);
+    const tasks = collectWarmupTasks(this.map, center, zoom, width, height, fromZoom);
 
     this.queue = [];
     this.queuedKeys.clear();
@@ -122,7 +122,7 @@ export function disposeMapTileWarmup(map: MapLibreMap): void {
   warmups.delete(map);
 }
 
-export function warmMapTilesAhead(map: MapLibreMap, center: Coordinate, zoom: number): void {
+export function warmMapTilesAhead(map: MapLibreMap, center: Coordinate, zoom: number, fromZoom?: number): void {
   const candidate = map as Partial<MapLibreMap>;
   if (typeof candidate.getCanvas !== 'function' || typeof candidate.getStyle !== 'function' || typeof candidate.getSource !== 'function') return;
   let warmup = warmups.get(map);
@@ -130,7 +130,7 @@ export function warmMapTilesAhead(map: MapLibreMap, center: Coordinate, zoom: nu
     warmup = new MapTileWarmup(map);
     warmups.set(map, warmup);
   }
-  warmup.warm(center, zoom);
+  warmup.warm(center, zoom, fromZoom);
 }
 
 export function bindMapTileWarmupInteractions(map: MapLibreMap): () => void {
@@ -153,7 +153,8 @@ function collectWarmupTasks(
   center: Coordinate,
   zoom: number,
   width: number,
-  height: number
+  height: number,
+  fromZoom?: number
 ): WarmupTask[] {
   const tasks: WarmupTask[] = [];
   const style = map.getStyle();
@@ -167,11 +168,21 @@ function collectWarmupTasks(
     const minzoom = clampInteger(source.minzoom ?? 0, 0, 24);
     const maxzoom = clampInteger(source.maxzoom ?? 22, minzoom, 24);
     const tileSize = Math.max(128, Number(source.tileSize) || DEFAULT_TILE_SIZE);
-    const levels = warmupZoomLevels(zoom, minzoom, maxzoom, tileSize, source.roundZoom ?? source.type === 'raster');
+    const round = source.roundZoom ?? source.type === 'raster';
+    const levels = fromZoom === undefined
+      ? warmupZoomLevels(zoom, minzoom, maxzoom, tileSize, round)
+      : playbackTileLevels(fromZoom, zoom, minzoom, maxzoom, tileSize, round);
     const templates = Array.isArray(source.tiles) ? source.tiles.filter(Boolean) : [];
 
     for (const tileZoom of levels) {
-      const tiles = warmupTilesForViewport(center, zoom, tileZoom, width, height);
+      // Playback already knows the future center. Limit speculative traffic to
+      // the visible tiles and a small margin. Keep manual gestures unchanged.
+      const playback = fromZoom !== undefined;
+      const offset = Math.log2(DEFAULT_TILE_SIZE / tileSize) + (round ? 0.5 : 0);
+      // An intermediate level must use its own scale, not the distant
+      // destination's. Otherwise a multi-level zoom-out covers thousands of tiles.
+      const viewZoom = playback ? Math.max(tileZoom - offset, Math.min(zoom, tileZoom + 1 - offset)) : zoom;
+      const tiles = warmupTilesForViewport(center, viewZoom, tileZoom, width, height, playback);
       for (const tile of tiles) {
         for (const template of templates) {
           if (!/^https?:\/\//i.test(template)) continue;
@@ -229,12 +240,29 @@ export function warmupZoomLevels(zoom: number, minzoom: number, maxzoom: number,
   return result;
 }
 
+export function playbackTileLevels(fromZoom: number, zoom: number, min: number, max: number, size: number, round: boolean): number[] {
+  const offset = Math.log2(DEFAULT_TILE_SIZE / size) + (round ? 0.5 : 0);
+  const current = clampInteger(Math.floor(fromZoom + offset), min, max);
+  const target = clampInteger(Math.floor(zoom + offset), min, max);
+  // At a crossing the renderer already owns the current level. During rapid
+  // multi-level moves, give the next visible level a head start too.
+  if (target !== current) {
+    const next = current + Math.sign(target - current);
+    return next === target ? [target] : [next, target];
+  }
+  const fraction = zoom + offset - Math.floor(zoom + offset);
+  if (zoom > fromZoom && fraction >= NEXT_TILE_LEVEL_THRESHOLD && target < max) return [target + 1, target];
+  if (zoom < fromZoom && fraction <= 1 - NEXT_TILE_LEVEL_THRESHOLD && target > min) return [target - 1, target];
+  return [target];
+}
+
 export function warmupTilesForViewport(
   center: Coordinate,
   cameraZoom: number,
   tileZoom: number,
   width: number,
-  height: number
+  height: number,
+  playback = false
 ): WarmupTile[] {
   const z = clampInteger(tileZoom, 0, 24);
   const scale = 2 ** z;
@@ -244,8 +272,12 @@ export function warmupTilesForViewport(
   const latRad = lat * Math.PI / 180;
   const centerY = (1 - Math.asinh(Math.tan(latRad)) / Math.PI) / 2 * scale;
   const tilePixels = Math.max(1, DEFAULT_TILE_SIZE * 2 ** (cameraZoom - z));
-  const halfTilesX = Math.max(0.5, width / (2 * tilePixels)) + 0.75;
-  const halfTilesY = Math.max(0.5, height / (2 * tilePixels)) + 0.75;
+  const halfExtent = (pixels: number) => {
+    const visible = pixels / (2 * tilePixels);
+    return playback ? visible + 0.12 : Math.max(0.5, visible) + 0.75;
+  };
+  const halfTilesX = halfExtent(width);
+  const halfTilesY = halfExtent(height);
   const minX = Math.floor(centerX - halfTilesX);
   const maxX = Math.floor(centerX + halfTilesX);
   const minY = Math.max(0, Math.floor(centerY - halfTilesY));

@@ -644,7 +644,7 @@ export class PlayerController {
     if (this.lockToPosition && frame.kind === 'TRAVEL') {
       zoom = this.trackingZoom(frame, zoom, this.panZoomLimit(framePosition), viewportAdjustment);
     }
-    warmMapTilesAhead(this.map, center, zoom);
+    warmMapTilesAhead(this.map, center, zoom, this.lastCamera?.zoom);
   }
 
   private viewportZoomAdjustment(): number {

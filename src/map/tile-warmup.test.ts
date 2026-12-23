@@ -1,10 +1,26 @@
-import { bindMapTileWarmupInteractions, disposeMapTileWarmup, renderTileTemplate, warmMapTilesAhead, warmupTilesForViewport, warmupZoomLevels } from './tile-warmup';
+import { bindMapTileWarmupInteractions, disposeMapTileWarmup, playbackTileLevels, renderTileTemplate, warmMapTilesAhead, warmupTilesForViewport, warmupZoomLevels } from './tile-warmup';
 
 describe('tile warmup', () => {
   it('prepares the current tile zoom and the next level before crossing the boundary', () => {
     expect(warmupZoomLevels(13.4, 0, 14)).toEqual([13]);
     expect(warmupZoomLevels(13.7, 0, 14)).toEqual([13, 14]);
     expect(warmupZoomLevels(15.2, 0, 14)).toEqual([14]);
+  });
+
+  it('prioritizes the next playback level in the actual zoom direction', () => {
+    expect(playbackTileLevels(10.5, 10.8, 0, 14, 512, false)).toEqual([11, 10]);
+    expect(playbackTileLevels(10.5, 10.2, 0, 14, 512, false)).toEqual([9, 10]);
+    expect(playbackTileLevels(10.9, 10.8, 0, 14, 512, false)).toEqual([10]);
+    expect(playbackTileLevels(11.8, 5.2, 0, 14, 512, false)).toEqual([10, 5]);
+    expect(playbackTileLevels(4.2, 4.7, 0, 6, 256, true)).toEqual([6]);
+    expect(playbackTileLevels(14, 15, 0, 14, 512, false)).toEqual([14]);
+  });
+
+  it('keeps the full visible viewport with a narrower playback margin', () => {
+    const center = { lat: 0, lng: 0 };
+    const playback = warmupTilesForViewport(center, 10, 10, 390, 844, true);
+    expect(playback).toHaveLength(4);
+    expect(playback.length).toBeLessThan(warmupTilesForViewport(center, 10, 10, 390, 844).length);
   });
 
   it('builds a compact viewport-centered tile set', () => {

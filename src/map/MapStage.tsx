@@ -6,6 +6,11 @@ import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 // MapLibre 6 resolves its default worker next to the original module. Vite moves
 // that module into a chunk, so bundle the worker explicitly for production too.
 maplibregl.setWorkerUrl(mapWorkerUrl);
+// Vector decoding otherwise shares a single worker with the moving route on
+// Chromium. Keep the existing pool on small devices and respect larger defaults.
+const cores = navigator.hardwareConcurrency || 1;
+const workers = cores >= 8 ? 3 : cores >= 4 ? 2 : 1;
+if (workers > maplibregl.getWorkerCount()) maplibregl.setWorkerCount(workers);
 import { disposeMapTileWarmup, bindMapTileWarmupInteractions } from './tile-warmup';
 import { bindPlaybackTap } from './playback-tap';
 import { ONLINE_STYLE_URL } from './map-style';

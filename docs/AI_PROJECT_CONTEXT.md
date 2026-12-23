@@ -67,7 +67,7 @@ Timeline → TimelineWorkerClient → timeline.worker → domain/planner → Pla
 - 사진·이동 장면의 keyed 레이어는 각자의 페이드가 끝날 때까지 유지합니다. 빠른 역방향 탐색은 현재 opacity/transform에서 전환하며 일시정지·재개만으로 애니메이션을 재시작하지 않습니다. 이전 레이어는 inert·음소거·정지 상태이고 종료 후 제거합니다. 감소 모션에서는 장면 전환을 즉시 적용합니다.
 - live 설정은 활성 controller만 다시 그립니다. 비활성 controller가 공유 지도의 카메라를 덮지 않아야 합니다.
 - `setStops`는 변경 시 route 진행 위치를 보존하고 같은 stop의 길이가 바뀌면 내부 진행 비율을 보존합니다.
-- 재생 중 지도 휠 확대를 막고 정지 중 허용합니다. tile warmup은 1.4초 ahead·동시 2개·320ms 간격·36개 상한·중복 제외를 유지하고 마지막 목적지를 예약해 놓치지 않습니다. 수동 zoom 입력은 진행 방향의 다음 단계도 준비합니다. 타일 크기·반올림은 MapLibre와 맞추며 제한은 중복 제외 후 적용합니다. HTTP 캐시 미리 받기이며 GPU 사전 렌더링은 아닙니다. 상세 검증은 [개발 안내](DEVELOPMENT.md#온라인-지도와-미리-불러오기)를 따릅니다. MapLibre private API는 사용하지 않습니다.
+- 재생 중 지도 휠 확대를 막고 정지 중 허용합니다. tile warmup은 1.4초 ahead·동시 2개·320ms 간격·36개 상한·중복 제외를 유지하고 마지막 목적지를 예약해 놓치지 않습니다. 재생 시 현재 줌과 예상 줌의 차이로 다음 단계의 방향을 정하고, 예상 화면의 바깥 여유 폭을 줄입니다. 수동 zoom 입력은 기존 범위와 방향 예측을 유지합니다. MapLibre Worker 수는 지도 생성 전에 기기의 논리 프로세서 수에 맞춰 정합니다. 타일 크기·반올림은 MapLibre와 맞추며 제한은 중복 제외 후 적용합니다. HTTP 캐시 미리 받기이며 GPU 사전 렌더링은 아닙니다. 상세 검증은 [개발 안내](DEVELOPMENT.md#온라인-지도와-미리-불러오기)를 따릅니다. MapLibre private API는 사용하지 않습니다.
 - 기본 위치 라벨은 이미 로드된 타일에서 도시/구 수준까지만 얻습니다. 로컬 전용인 정확한 장소 온라인 확인은 planner가 아닌 live 설정이며 경로 다시 만들기 dirty-state에 포함하지 않습니다. GPS가 신뢰 가능한 사진만 사용하고, 10분/80m의 안정된 연속 사진 cluster는 중앙값 좌표를 사용합니다. 단일 GPS 오차가 크거나 Timeline 위치와 5km 이상 어긋나면 정확한 장소를 확정하지 않습니다. FLIGHT와 안정되지 않은 FAST_GROUND/FERRY, 빠른 ROAD/URBAN_TRANSIT/UNKNOWN은 주변 POI 대신 이동 중 라벨을 우선합니다. 원시 좌표는 UI에 노출하지 않습니다.
 
 ## Media and local API
