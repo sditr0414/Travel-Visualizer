@@ -27,6 +27,22 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # Produce a candidate lockfile in an isolated directory without running package scripts.
+      - name: Check dependency updates
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/candidate"
+          cp package.json package-lock.json "$RUNNER_TEMP/candidate/"
+          cd "$RUNNER_TEMP/candidate"
+          npm install --ignore-scripts --package-lock-only --no-audit --save-dev --save-exact vite@8.4.5 jsdom@31.3.0 typescript-eslint@8.77.0
+          npm update --ignore-scripts --package-lock-only --no-audit cross-spawn ws semver eslint minimatch @eslint/config-array
+          echo "BEGIN_PACKAGE"
+          cat package.json
+          echo "END_PACKAGE"
+          echo "BEGIN_LOCK_DIFF"
+          diff -U0 "$GITHUB_WORKSPACE/package-lock.json" package-lock.json || test $? = 1
+          echo "END_LOCK_DIFF"
+          npm audit --audit-level=high
       - name: Check dependency advisories
         run: npm audit --audit-level=high
       - name: Verify source and build
