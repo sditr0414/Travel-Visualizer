@@ -126,7 +126,7 @@ JPEG는 최대 256KB, 큰 MP4/MOV/M4V는 앞·뒤 최대 1MB씩만 분석합니�
 
 ## 공개 자산과 저장소 구성
 
-웹앱과 README에 사진·타임라인 샘플이나 미리보기를 넣지 않습니다. 기존 `docs/assets/`와 [MEDIA.md](MEDIA.md)는 과거 촬영 기록으로 보존하며 `dist-web/`에 포함하지 않습니다. 개인 원본·촬영 프레임·캐시를 공개 자산에 복사하지 않습니다. 웹 빌드에는 허용된 앱 자산만 넣고 `scripts/check-web-build.mjs`를 통과해야 합니다.
+웹앱에는 사진·타임라인 샘플이나 미리보기를 넣지 않습니다. README에는 [MEDIA.md](MEDIA.md)에 공개 범위가 기록된 기존 `docs/assets/` 화면과 영상만 촬영 당시 버전임을 밝혀 소개합니다. 문서용 자료는 `dist-web/`에 포함하지 않습니다. 개인 원본·촬영 프레임·캐시를 공개 자산에 복사하지 않습니다. 웹 빌드에는 허용된 앱 자산만 넣고 `scripts/check-web-build.mjs`를 통과해야 합니다.
 
 `config/vite.config.ts`는 저장소 루트를 명시하며 Vitest도 같은 설정을 사용합니다. 로컬 Playwright는 `config/playwright.config.ts`와 5518번 서버, 웹 Playwright는 `config/playwright.web.config.ts`와 5521번 하위 경로를 사용합니다. 최상위 `tsconfig.json`·`eslint.config.js`는 편집기 자동 탐색용으로 유지합니다. 빌드 fingerprint는 `config/` 변경도 포함합니다.
 
