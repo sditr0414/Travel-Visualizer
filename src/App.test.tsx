@@ -501,7 +501,12 @@ describe('App integration', () => {
     expect(plan.segments[1].inference.speedKmh).toBe(0);
   });
 
-  it('starts photo journeys with preview media and keeps the route tab after replanning', async () => {
+  it('starts photo journeys with preview media and keeps the route tab after replanning', async ({ onTestFinished }) => {
+    // Vitest's URL bridge expects the old jsdom private Blob buffer. Exercise the
+    // public URL lifecycle here and actual image decoding in the Pages browsers.
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:trip-photo');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    onTestFinished(() => { create.mockRestore(); revoke.mockRestore(); });
     const worker: TimelineWorkerPort = {
       scan: vi.fn().mockResolvedValue({ startDate: '2026-04-10', endDate: '2026-04-11', semanticSegments: 4 }),
       plan: vi.fn().mockImplementation(() => Promise.resolve({ trip: {}, plan: simplePlan() })), cancel: vi.fn(), dispose: vi.fn()
@@ -516,6 +521,7 @@ describe('App integration', () => {
     });
     await waitFor(() => expect(screen.getByRole('button', { name: '재생' })).toBeEnabled());
     await waitFor(() => expect(screen.getByLabelText('재생 위치')).toHaveAttribute('max', '6.5'));
+    expect(create).toHaveBeenCalledWith(expect.any(File));
     expect(screen.queryByAltText('IMG trip')).not.toBeInTheDocument();
     expect(screen.getByText('도보')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByLabelText('전체 여정 분석')).toBeInTheDocument());
