@@ -571,6 +571,20 @@ describe('playback continuity', () => {
     p.player.dispose();
   });
 
+  it.each([10, 15, 30, 60, 120])('keeps elapsed time on a steady %s Hz display', hz => {
+    const p = playback();
+    const plan = simplePlan();
+    plan.fps = 60;
+    plan.frames = Array.from({ length: 61 }, () => plan.frames[0]);
+    p.player.loadPlan(plan);
+    p.player.play();
+    for (let i = 1; i <= hz; i++) p.tick(i * 1000 / hz);
+    expect(p.onFrame.mock.calls.at(-1)?.[2]).toBeCloseTo(1, 6);
+    if (p.player.isPlaying()) p.tick(1010);
+    expect(p.player.isPlaying()).toBe(false);
+    p.player.dispose();
+  });
+
   it('does not skip seconds of route after a blocked animation frame', () => {
     const p = playback();
     p.player.loadPlan(simplePlan());

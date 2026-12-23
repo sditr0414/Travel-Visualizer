@@ -286,9 +286,9 @@ export class PlayerController {
 
   private tick = (now: number): void => {
     if (!this.playing || !this.plan) return;
-    // Drop catch-up after decoding, background suspension or a slow map frame.
-    // Content time is preserved instead of skipping unseen route sections.
-    const dt = clamp((now - this.lastTickAt) / 1000, 0, 0.05);
+    // Preserve elapsed time on slow displays, but skip catch-up after a long stall.
+    const elapsed = Math.max(0, (now - this.lastTickAt) / 1000);
+    const dt = elapsed > 0.25 ? 0.05 : Math.min(elapsed, 0.125);
     this.lastTickAt = now;
     this.timeSec = Math.min(this.timeSec + dt, this.getDuration());
     this.renderForTime();
