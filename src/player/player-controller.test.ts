@@ -473,6 +473,21 @@ describe('playback continuity', () => {
   }
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it('keeps the media clock running without redrawing an unchanged held map', () => {
+    const p = playback();
+    const plan = simplePlan();
+    const first = plan.frames[0];
+    if (first.kind !== 'TRAVEL') throw new Error('fixture shape changed');
+    first.mobilityClass = 'FLIGHT';
+    p.player.loadPlan(plan, [{ id: 'video', atSec: 0, durationSec: 3 }]);
+    p.player.play();
+    p.jumpTo.mockClear();
+    for (let ms = 50; ms <= 1000; ms += 50) p.tick(ms);
+    expect(p.jumpTo).not.toHaveBeenCalled();
+    expect(p.onFrame.mock.calls.at(-1)?.[4]).toBeCloseTo(1);
+    p.player.dispose();
+  });
+
   it('holds a photo at the exact travel endpoint before showing the overview', () => {
     const p = playback();
     const plan = simplePlan();
@@ -520,7 +535,7 @@ describe('playback continuity', () => {
       p.tick(ms);
       const now = p.jumpTo.mock.calls.at(-1)![0];
       const speed = Math.abs(now.center[0] - old.center[0]) * 512 * 2 ** now.zoom * 20 / 360;
-      expect(speed).toBeLessThan(320);
+      expect(speed).toBeLessThan(ms >= 1450 && ms <= 5600 ? 250 : 320);
       if (ms >= 2050 && ms < 5000) {
         expect(now.center[0]).toBeCloseTo(127.2, 6);
         held.push(now.zoom);

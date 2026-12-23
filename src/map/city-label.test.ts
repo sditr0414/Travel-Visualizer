@@ -1,6 +1,20 @@
 import { resolveCityLabel, type CityLabelMap } from './city-label';
 
 describe('resolveCityLabel', () => {
+  it('queries labels without scanning unrelated rendered layers', () => {
+    const map = fakeMap([]);
+    map.getStyle = () => ({ layers: [
+      { id: 'buildings', source: 'openmaptiles', 'source-layer': 'building' },
+      { id: 'places', source: 'openmaptiles', 'source-layer': 'place' }
+    ] });
+    const rendered = vi.spyOn(map, 'queryRenderedFeatures');
+    const source = vi.fn(() => []);
+    map.querySourceFeatures = source;
+    resolveCityLabel(map, { lat: 37.56, lng: 126.97 });
+    expect(rendered).toHaveBeenCalledWith(expect.any(Array), { layers: ['places'] });
+    expect(source).toHaveBeenCalledWith('openmaptiles', { sourceLayer: 'place', filter: ['==', 'class', 'city'] });
+  });
+
   it('uses a city label and prefers its Korean name', () => {
     const map = fakeMap([{ geometry: { type: 'Point', coordinates: [126.98, 37.57] }, properties: { class: 'city', 'name:ko': '서울', name: 'Seoul' } }]);
     expect(resolveCityLabel(map, { lat: 37.56, lng: 126.97 })).toBe('서울');

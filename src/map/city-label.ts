@@ -1,3 +1,4 @@
+import type { QuerySourceFeatureOptions } from 'maplibre-gl';
 import type { Coordinate } from '../types';
 
 interface MapFeature {
@@ -10,9 +11,18 @@ interface MapFeature {
 
 export interface CityLabelMap {
   project(coordinate: [number, number]): { x: number; y: number };
-  queryRenderedFeatures(box: [[number, number], [number, number]]): MapFeature[];
+  queryRenderedFeatures(box: [[number, number], [number, number]], options?: { layers: string[] }): MapFeature[];
   getStyle?(): { layers?: MapFeature['layer'][]; sources?: Record<string, unknown> };
-  querySourceFeatures?(source: string, options?: { sourceLayer?: string }): MapFeature[];
+  querySourceFeatures?(source: string, options?: QuerySourceFeatureOptions): MapFeature[];
+}
+
+// Restrict hit testing to label layers. Dense city tiles otherwise return
+// road and building geometries for every start/end coordinate on the UI thread.
+export function placeLayerOptions(map: CityLabelMap): { layers: string[] } | undefined {
+  const layers = map.getStyle?.().layers?.flatMap(layer =>
+    layer?.id && /place|city|municipal|district|ward|borough/i.test(layer.id + ' ' + (layer['source-layer'] ?? ''))
+      ? [layer.id] : []);
+  return layers?.length ? { layers } : undefined;
 }
 
 export function resolveCityLabel(map: CityLabelMap, coordinate: Coordinate): string | null {
@@ -21,7 +31,7 @@ export function resolveCityLabel(map: CityLabelMap, coordinate: Coordinate): str
     const rendered = map.queryRenderedFeatures([
       [point.x - 72, point.y - 72],
       [point.x + 72, point.y + 72]
-    ]);
+    ], placeLayerOptions(map));
     const renderedName = nearestCityName(rendered, coordinate);
     if (renderedName) return renderedName;
 
@@ -47,7 +57,13 @@ function loadedSourceCities(map: CityLabelMap): MapFeature[] {
     const key = `${source}\0${sourceLayer}`;
     if (pairs.has(key)) continue;
     pairs.add(key);
-    features.push(...map.querySourceFeatures(source, { sourceLayer }));
+    // The OpenMapTiles place layer classifies cities before conversion to
+    // GeoJSON. Keep the generic path for styles with different schemas.
+    const options: QuerySourceFeatureOptions = { sourceLayer };
+    if (source === 'openmaptiles' && sourceLayer === 'place') {
+      options.filter = ['==', 'class', 'city'];
+    }
+    features.push(...map.querySourceFeatures(source, options));
   }
   return features;
 }

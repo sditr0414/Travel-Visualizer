@@ -1,5 +1,5 @@
 import type { Coordinate } from '../types';
-import type { CityLabelMap } from './city-label';
+import { placeLayerOptions, type CityLabelMap } from './city-label';
 
 interface MapFeature {
   geometry?: { type?: string; coordinates?: unknown };
@@ -44,7 +44,7 @@ function collectPlaceFeatures(map: CityLabelMap, coordinate: Coordinate): MapFea
   features.push(...map.queryRenderedFeatures([
     [point.x - 96, point.y - 96],
     [point.x + 96, point.y + 96]
-  ]));
+  ], placeLayerOptions(map)));
 
   if (!map.getStyle || !map.querySourceFeatures) return features;
   const pairs = new Set<string>();

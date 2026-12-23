@@ -45,6 +45,33 @@ describe('MediaJourneyPane', () => {
     expect(container.querySelector('img')).toBeNull();
   });
 
+  it('uses the preloaded video and holds its last frame during the outgoing fade', async () => {
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    const create = vi.spyOn(document, 'createElement');
+    try {
+      const clip = { ...media, kind: 'video' as const, title: 'clip' };
+      const view = render(<MediaJourneyPane media={[clip]} activeId={null} {...baseProps} />);
+      const prepared = create.mock.results.find(result => result.value instanceof HTMLVideoElement)?.value as HTMLVideoElement;
+      expect(prepared).toBeDefined();
+      Object.defineProperties(prepared, {
+        videoWidth: { value: 1280 }, videoHeight: { value: 720 }, readyState: { value: 2 }
+      });
+      await act(async () => { fireEvent.loadedData(prepared); });
+      view.rerender(<MediaJourneyPane media={[clip]} activeId={clip.id} {...baseProps} elapsedSec={2} />);
+      // The layout effect mounts the element before the playback effect seeks.
+      await waitFor(() => {
+        expect(view.container.querySelector('.is-current video')).toBe(prepared);
+        expect(prepared.currentTime).toBe(2);
+      });
+      view.rerender(<MediaJourneyPane media={[clip]} activeId={null} {...baseProps} elapsedSec={0} />);
+      await waitFor(() => expect(view.container.querySelector('.is-previous video')).toBe(prepared));
+      expect(prepared.currentTime).toBe(2);
+      expect(prepared.getAttribute('src')).toBe(clip.sourceUrl);
+      expect(prepared.muted).toBe(true);
+      view.unmount();
+    } finally { create.mockRestore(); pause.mockRestore(); }
+  });
+
   it('waits for loaded data before rejecting a video whose metadata is still loading', () => {
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
     try {

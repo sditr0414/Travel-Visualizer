@@ -519,7 +519,8 @@ export function App({ workerClient }: AppProps) {
           playbackPositionsRef.current[mode] = timeSec;
           if (mode !== journeyModeRef.current) return;
           setRouteOverviewRequested(false);
-          if (stopId !== activeMediaRef.current) {
+          const sceneChanged = stopId !== activeMediaRef.current;
+          if (sceneChanged) {
             activeMediaRef.current = stopId;
             setActiveMediaId(stopId);
             const item = stopId ? mediaRef.current.find(candidate => candidate.id === stopId) : null;
@@ -528,12 +529,11 @@ export function App({ workerClient }: AppProps) {
               setActivePlaceName(null);
             } else {
               const decision = photoPlaceDecision(item, allMediaRef.current, state.plan!, frame);
-              const fallbackPlace = resolvePlaceName(map, item, decision.kind === 'fallback' ? decision.coordinate : undefined);
               if (decision.kind === 'movement') {
                 placeLookupOperationRef.current += 1;
                 setActivePlaceName(decision.label);
               } else {
-                setActivePlaceName(fallbackPlace);
+                setActivePlaceName(resolvePlaceName(map, item, decision.kind === 'fallback' ? decision.coordinate : undefined));
                 if (decision.kind === 'lookup' && onlinePlaceLookupRef.current && placeLookupStatusRef.current.available) {
                   const lookupOperation = ++placeLookupOperationRef.current;
                   void lookupOnlinePhotoPlace(decision).then(result => {
@@ -544,7 +544,8 @@ export function App({ workerClient }: AppProps) {
               }
             }
           }
-          if (playersRef.current[mode]?.isPlaying() && timeSec > 0 && performance.now() - lastHudUpdateRef.current < 90) return;
+          // A new video must never start with the previous photo's elapsed time.
+          if (!sceneChanged && playersRef.current[mode]?.isPlaying() && timeSec > 0 && performance.now() - lastHudUpdateRef.current < 90) return;
           lastHudUpdateRef.current = performance.now();
           setActiveStopElapsed(stopElapsedSec);
           const nextHud = hudForFrame(frame, state.plan!, timeSec, distances);
