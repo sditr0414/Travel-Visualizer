@@ -143,8 +143,20 @@ function ensureRouteLayers(map: Map): void {
     source: 'route-all',
     paint: {
       'line-color': ['coalesce', ['get', 'color'], '#77818a'],
-      'line-width': ['interpolate', ['linear'], ['zoom'], 3, 1.2, 12, 3.6],
-      'line-opacity': 0.28
+      'line-width': ['interpolate', ['linear'], ['zoom'], 3, 1.8, 12, 3.8],
+      'line-opacity': 0.48
+    }
+  });
+  map.addLayer({
+    id: 'route-outline',
+    type: 'line',
+    source: 'route-progress',
+    filter: ['==', ['geometry-type'], 'LineString'],
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: {
+      'line-color': '#253047',
+      'line-opacity': ['case', ['==', ['get', 'trail'], true], 0.38, 0.72],
+      'line-width': ['interpolate', ['linear'], ['zoom'], 3, 4.4, 12, 8]
     }
   });
   map.addLayer({

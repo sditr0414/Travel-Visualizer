@@ -94,3 +94,23 @@ describe('planner recording-gap continuity', () => {
     expect(connected[1].googleType).toBe('UNKNOWN');
   });
 });
+
+it.each(['GLOBAL', 'LOCAL_DAYS'] as const)('reaches the last movement with a tight %s budget', pacingMode => {
+  const points = [{ lat: 35, lng: 100 }, { lat: 35, lng: 100.001 }];
+  const movements = Array.from({ length: 3000 }, (_, i) => ({
+    ...movement(i * 60_000, (i + 1) * 60_000, points[i % 2], points[(i + 1) % 2]),
+    distanceMeters: 91
+  }));
+  const plan = buildPlaybackPlan(movements, { ...options, pacingMode, targetDurationSec: 1 });
+  expect(plan.segments.every(s => s.videoSec > 0 && s.endVideoSec > s.startVideoSec)).toBe(true);
+  expect(plan.segments.at(-1)?.endVideoSec).toBeCloseTo(plan.travelDurationSec);
+  const end = plan.frames.filter((f): f is TravelFrame => f.kind === 'TRAVEL').at(-1);
+  expect(end?.segmentIndex).toBe(movements.length - 1);
+  expect(end?.position).toEqual(movements.at(-1)?.end);
+});
+
+it('fits a long east-west trip into a phone overview', () => {
+  const leg = movement(0, 28_800_000, { lat: 35, lng: 100 }, { lat: 35, lng: 170 });
+  const plan = buildPlaybackPlan([leg], { ...options, viewportWidth: 390, viewportHeight: 844 });
+  expect(512 * 2 ** plan.frames.at(-1)!.zoom * 70 / 360).toBeLessThan(390);
+});

@@ -123,7 +123,10 @@ function groupLocalDays(items, indices) {
 }
 
 function allocateWeighted(items, budget, fps) {
-  const floorSec = Math.max(2 / fps, Math.min(0.12, budget / (items.length * 3)));
+  // When even two frames per movement exceed the budget, share it evenly.
+  // Never charge the entire shortfall to the final segment.
+  const average = budget / items.length;
+  const floorSec = Math.min(average, Math.max(2 / fps, Math.min(0.12, average / 3)));
   const floorTotal = floorSec * items.length;
   const distributable = Math.max(0, budget - floorTotal);
   const weightTotal = Math.max(0.001, items.reduce((sum, item) => sum + positiveWeight(item), 0));

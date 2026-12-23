@@ -1,3 +1,4 @@
+import { resolvePort } from './port.mjs';
 import { createVideoConverter } from './video-conversion.mjs';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -14,9 +15,7 @@ const productionHeaders = Object.fromEntries(readFileSync(join(root, 'public', '
   }));
 const isProduction = process.argv.includes('--production') || process.env.NODE_ENV === 'production';
 const localDataEnabled = !process.argv.includes('--no-local-data');
-const portArg = process.argv.findIndex(value => value === '--port');
-const configuredPort = Number(process.env.PORT || (portArg >= 0 ? process.argv[portArg + 1] : 5517));
-const port = Number.isInteger(configuredPort) && configuredPort > 0 && configuredPort <= 65_535 ? configuredPort : 5517;
+const port = resolvePort(process.argv.slice(2), process.env.PORT);
 const distDir = join(root, 'dist');
 const localTimeline = configuredPreferredPath('TRAVEL_TIMELINE_PATH', [join(root, '타임라인.json'), resolve(root, '..', '타임라인.json')], 'file');
 const localMediaRoot = configuredPreferredPath('TRAVEL_MEDIA_DIR', [join(root, '여행 사진'), resolve(root, '..', '여행 사진')], 'directory');

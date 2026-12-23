@@ -97,9 +97,9 @@ export function planPlayback(movements, {
   const width = clamp(Number(viewportWidth) || 1100, 320, 3840);
   const height = clamp(Number(viewportHeight) || 700, 240, 2160);
   const durationLimits = durationLimitsForMovements(movements, { selectedDays });
-  const requested = Number.isFinite(Number(targetTotalSeconds))
+  const requested = targetTotalSeconds != null && Number.isFinite(Number(targetTotalSeconds))
     ? Number(targetTotalSeconds)
-    : Number.isFinite(Number(maxTotalSeconds))
+    : maxTotalSeconds != null && Number.isFinite(Number(maxTotalSeconds))
       ? Number(maxTotalSeconds)
       : durationLimits.recommendedSeconds;
   const totalTargetSec = clamp(requested, durationLimits.minSeconds, durationLimits.maxSeconds);
@@ -155,14 +155,16 @@ export function planPlayback(movements, {
   let segmentIndex = 0;
 
   for (let i = 0; i < movementFrameCount; i += 1) {
-    const timeSec = Math.min(cursor, i / safeFps);
-    while (segmentIndex < segments.length - 1 && timeSec >= segments[segmentIndex].endVideoSec) segmentIndex += 1;
+    const timeSec = i / safeFps;
+    // Reserve the last travel sample for the destination, including sub-frame final segments.
+    const sampleSec = i === movementFrameCount - 1 ? cursor : timeSec;
+    while (segmentIndex < segments.length - 1 && sampleSec >= segments[segmentIndex].endVideoSec) segmentIndex += 1;
     const segment = segments[segmentIndex];
-    const local = clamp((timeSec - segment.startVideoSec) / Math.max(segment.videoSec, 1 / safeFps), 0, 1);
+    const local = sampleSec === cursor ? 1 : clamp((sampleSec - segment.startVideoSec) / Math.max(segment.videoSec, 1 / safeFps), 0, 1);
     const motionProfile = motionProfiles[segmentIndex];
-    const motion = motionProfile ? sampleRawMotion(motionProfile, timeSec - segment.startVideoSec) : null;
+    const motion = motionProfile ? sampleRawMotion(motionProfile, sampleSec - segment.startVideoSec) : null;
     const distanceAlongM = motion?.distance ?? segment.path.totalMeters * local;
-    const position = pointAtPathDistance(segment.path, distanceAlongM) || segment.end;
+    const position = sampleSec === cursor ? segment.end : pointAtPathDistance(segment.path, distanceAlongM) || segment.end;
 
     const videoGroundSpeedKmSec = motionProfile ? motionProfile.peakSpeed / 1000
       : (segment.path.totalMeters / 1000) / Math.max(segment.videoSec, 1 / safeFps);
@@ -391,7 +393,7 @@ function overviewCameraForPoints(points, width, height, paddingPx) {
   const zoomY = Math.log2(usableH / (TILE_SIZE * Math.max(1e-8, maxY - minY)));
   return {
     center: mercatorUnproject({ x: (minX + maxX) / 2, y: (minY + maxY) / 2 }),
-    zoom: clamp(Math.min(zoomX, zoomY), 3.5, 11.5)
+    zoom: clamp(Math.min(zoomX, zoomY), 0, 11.5)
   };
 }
 

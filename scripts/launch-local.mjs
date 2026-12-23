@@ -1,3 +1,4 @@
+import { resolvePort } from '../server/port.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -19,6 +20,7 @@ main().catch(error => {
 
 async function main() {
   assertSupportedNode();
+  const port = resolvePort(serverArgs, process.env.PORT);
   console.log('[Travel Camera] 로컬 실행 준비');
 
   if (updateEnabled) updateMainSafely();
@@ -27,7 +29,6 @@ async function main() {
   if (installEnabled) ensureDependencies();
   else console.log('[Travel Camera] 의존성 확인을 건너뜁니다 (--no-install).');
 
-  const port = resolvePort(serverArgs, process.env.PORT);
   const url = `http://127.0.0.1:${port}`;
 
   if (dryRun) {
@@ -84,6 +85,10 @@ function updateMainSafely() {
   }
 
   const trackedChanges = capture('git', ['status', '--porcelain', '--untracked-files=no']);
+  if (trackedChanges === null) {
+    console.warn('[Travel Camera] 로컬 변경을 확인하지 못해 자동 업데이트를 건너뜁니다.');
+    return;
+  }
   if (trackedChanges) {
     console.log('[Travel Camera] 추적 중인 로컬 수정이 있어 자동 업데이트를 건너뜁니다.');
     return;
@@ -119,12 +124,6 @@ function ensureDependencies() {
   run(npmCommand, ['ci']);
   mkdirSync(dirname(markerPath), { recursive: true });
   writeFileSync(markerPath, `${lockHash}\n`, 'utf8');
-}
-
-function resolvePort(values, environmentPort) {
-  const portIndex = values.findIndex(value => value === '--port');
-  const candidate = Number(environmentPort || (portIndex >= 0 ? values[portIndex + 1] : 5517));
-  return Number.isInteger(candidate) && candidate > 0 && candidate <= 65_535 ? candidate : 5517;
 }
 
 function waitForServer(child, port) {
@@ -181,7 +180,7 @@ function capture(command, commandArgs) {
     encoding: 'utf8',
     windowsHide: true
   });
-  if (result.error || result.status !== 0) return '';
+  if (result.error || result.status !== 0) return null;
   return String(result.stdout || '').trim();
 }
 

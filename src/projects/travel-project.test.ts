@@ -82,3 +82,15 @@ it('restores older projects without bottom scene settings and preserves explicit
   expect(parseProject(JSON.stringify({ ...original, preferences: { ...preferences, showBottomScene: true } })).preferences.showBottomScene).toBe(true);
   expect(() => parseProject(JSON.stringify({ ...original, preferences: { ...preferences, showBottomScene: 'true' } }))).toThrow();
 });
+
+it('prefers an exact path, rejects ambiguous basenames and never reuses a file', () => {
+  const a = photo('a', 'photo.jpg'), b = photo('b', 'photo.jpg');
+  Object.defineProperty(a.file!, 'webkitRelativePath', { value: 'root/day1/photo.jpg' });
+  Object.defineProperty(b.file!, 'webkitRelativePath', { value: 'root/day2/photo.jpg' });
+  const refs = projectMedia([a], null, new Set(['a']));
+  expect(reconnectMedia(refs, [b, a], null).items[0].id).toBe('a');
+  const moved = { ...refs[0], name: 'other/photo.jpg' };
+  expect(() => reconnectMedia([moved], [a, b], null)).toThrow('1개');
+  expect(() => reconnectMedia([...refs, moved], [a], null)).toThrow('1개');
+  expect([...reconnectMedia([moved], [b], null).excluded]).toEqual(['b']);
+});

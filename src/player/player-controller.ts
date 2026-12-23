@@ -351,7 +351,7 @@ export class PlayerController {
     if (frame.kind === 'TRAVEL' && frame.mobilityClass === 'FLIGHT' && this.lockToPosition) {
       zoom = this.stableFlightZooms.get(flightZoomKey(frame)) ?? zoom;
     }
-    if (frame.kind === 'TRAVEL' && this.stops.length) {
+    if (frame.kind === 'TRAVEL' && this.mediaStopDurationSec > 0) {
       const segment = this.plan.segments[frame.segmentIndex];
       const photoDistanceMeters = segment?.pathDistanceMeters ?? segment?.distanceMeters ?? 0;
       const journeyBoostTarget = this.photoJourneyBoost(photoDistanceMeters, frame.mobilityClass);
@@ -373,8 +373,10 @@ export class PlayerController {
     }
     const viewportAdjustment = this.viewportZoomAdjustment();
     this.lastViewportAdjustment = viewportAdjustment;
-    zoom = applyUserZoomOffset(zoom + viewportAdjustment, this.zoomOffset);
-    if (this.lockToPosition) {
+    zoom = frame.kind === 'OUTRO'
+      ? overviewZoom(frame, viewportAdjustment, this.zoomOffset)
+      : applyUserZoomOffset(zoom + viewportAdjustment, this.zoomOffset);
+    if (this.lockToPosition && frame.kind === 'TRAVEL') {
       zoom = this.stabilizeZoom(zoom, this.timeSec);
     } else {
       // Unlocked playback replays the already-smoothed planned zoom directly.
@@ -382,9 +384,13 @@ export class PlayerController {
       this.displayedZoom = zoom;
       this.displayedZoomTimelineSec = this.timeSec;
     }
-    const tileZoom = stabilizeTileZoomBoundary(zoom, this.tileZoomLevel);
-    zoom = tileZoom.zoom;
-    this.tileZoomLevel = tileZoom.level;
+    if (frame.kind === 'TRAVEL') {
+      const tileZoom = stabilizeTileZoomBoundary(zoom, this.tileZoomLevel);
+      zoom = tileZoom.zoom;
+      this.tileZoomLevel = tileZoom.level;
+    } else {
+      this.tileZoomLevel = Math.floor(zoom);
+    }
     const previous = this.lastFrame;
     const gap = previous?.kind === 'TRAVEL' && frame.kind === 'TRAVEL' && previous.segmentIndex !== frame.segmentIndex
       ? haversineMeters(this.plan.segments[previous.segmentIndex].end, this.plan.segments[frame.segmentIndex].start) : 0;
@@ -405,6 +411,10 @@ export class PlayerController {
         frame = { ...frame, position: interpolateCoordinate(blend.position, frame.position, t) };
       }
       if (ratio >= 1) this.transition = null;
+    }
+    if (!this.lockToPosition && frame.kind === 'TRAVEL') {
+      const canvas = this.map.getCanvas?.();
+      if (canvas) center = keepHeadVisible(center, frame.position, zoom, canvas.clientWidth, canvas.clientHeight);
     }
     this.lastCamera = { center, zoom };
     const camera = { center: [center.lng, center.lat] as [number, number], zoom };
@@ -568,7 +578,7 @@ export class PlayerController {
         zoom = this.stableFlightZooms.get(flightZoomKey(frame)) ?? zoom;
       }
     }
-    if (frame.kind === 'TRAVEL' && this.stops.length) {
+    if (frame.kind === 'TRAVEL' && this.mediaStopDurationSec > 0) {
       const segment = this.plan.segments[frame.segmentIndex];
       const photoDistanceMeters = segment?.pathDistanceMeters ?? segment?.distanceMeters ?? 0;
       zoom = clamp(zoom + this.photoJourneyBoost(photoDistanceMeters, frame.mobilityClass), 4, 17.3);
@@ -577,9 +587,10 @@ export class PlayerController {
         zoom += photoStopZoomBoost(photoDistanceMeters, mapped.activeStopProgress, frame.mobilityClass);
       }
     }
-    zoom = applyUserZoomOffset(zoom + viewportAdjustment, this.zoomOffset);
-
-    warmMapTilesAhead(this.map, center, clamp(zoom, 4, 17.3));
+    zoom = frame.kind === 'OUTRO'
+      ? overviewZoom(frame, viewportAdjustment, this.zoomOffset)
+      : applyUserZoomOffset(zoom + viewportAdjustment, this.zoomOffset);
+    warmMapTilesAhead(this.map, center, zoom);
   }
 
   private viewportZoomAdjustment(): number {
@@ -607,13 +618,36 @@ export class PlayerController {
     this.stopDurationSec = next.totalDurationSec;
     this.mediaStopDurationSec = next.stops.reduce((sum, stop) =>
       isDayMarkerId(stop.id) ? sum : sum + Math.max(0, Number(stop.durationSec) || 0), 0);
-    if (!next.stops.length) {
+    if (!this.mediaStopDurationSec) {
       this.displayedFreeJourneyZoomBoost = null;
-    this.displayedFreeJourneyZoomBoostTimelineSec = this.timeSec;
-    this.displayedPhotoStopBoost = null;
+      this.displayedFreeJourneyZoomBoostTimelineSec = this.timeSec;
+      this.displayedPhotoStopBoost = null;
       this.displayedPhotoStopBoostTimelineSec = this.timeSec;
     }
   }
+}
+
+// The final overview already has a planned zoom curve and must contain the whole trip.
+function overviewZoom(frame: PlaybackFrame, viewportAdjustment: number, offset: number): number {
+  const value = frame.zoom + viewportAdjustment;
+  if (frame.kind !== 'OUTRO' || frame.targetZoom === undefined) return applyUserZoomOffset(value, offset);
+  return clamp(value + Math.min(0, offset), 0, 17.3);
+}
+
+function keepHeadVisible(center: Coordinate, position: Coordinate, zoom: number, width: number, height: number): Coordinate {
+  if (!(width > 0 && height > 0)) return center;
+  const scale = 512 * 2 ** zoom;
+  const anchor = mercatorProject(center);
+  const head = mercatorProject(position);
+  const dx = shortestLongitudeDelta(center.lng, position.lng) / 360;
+  const dy = head.y - anchor.y;
+  const xLimit = width * 0.40 / scale;
+  const yLimit = height * 0.38 / scale;
+  if (Math.abs(dx) <= xLimit && Math.abs(dy) <= yLimit) return center;
+  return mercatorUnproject({
+    x: anchor.x + dx - clamp(dx, -xLimit, xLimit),
+    y: anchor.y + dy - clamp(dy, -yLimit, yLimit)
+  });
 }
 
 export function applyUserZoomOffset(baseZoom: number, currentOffset: number): number {

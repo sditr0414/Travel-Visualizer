@@ -1,3 +1,4 @@
+import { resolvePort } from '../../server/port.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -82,4 +83,14 @@ test('launcher never opens a browser for another service occupying its port', { 
   assert.match(output(), /포트를 사용할 수 없습니다/);
   assert.doesNotMatch(output(), /브라우저 열기를 요청했습니다/);
   assert.equal(await (await fetch(`http://127.0.0.1:${port}`)).text(), 'Different application');
+});
+
+test('an explicit port overrides PORT and invalid choices never open the default port', () => {
+  assert.equal(resolvePort([], ''), 5517);
+  assert.equal(resolvePort([], '5521'), 5521);
+  assert.equal(resolvePort(['--port', '5520'], '5521'), 5520);
+  for (const value of ['0', '-1', '65536', '1.2', '5000x', '']) {
+    assert.throws(() => resolvePort(['--port', value], '5521'), /포트 번호/);
+  }
+  assert.throws(() => resolvePort(['--port']), /포트 번호/);
 });

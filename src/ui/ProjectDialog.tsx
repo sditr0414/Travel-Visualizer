@@ -3,8 +3,8 @@ import { Dialog } from './Dialog';
 import { canUseLocalApi } from '../services/local-api';
 import { parseProject, PROJECT_MAX_BYTES, type TravelProject } from '../projects/travel-project';
 
-export function ProjectDialog({ open, onClose, canSave, onSave, onRestore }: {
-  open: boolean; onClose: () => void; canSave: boolean;
+export function ProjectDialog({ open, onClose, canSave, saveHint, onSave, onRestore }: {
+  open: boolean; onClose: () => void; canSave: boolean; saveHint?: string;
   onSave: (name: string) => void;
   onRestore: (project: TravelProject, timeline: File | null, media: File[] | null, signal: AbortSignal, progress: (message: string) => void) => Promise<void>;
 }) {
@@ -48,6 +48,7 @@ export function ProjectDialog({ open, onClose, canSave, onSave, onRestore }: {
   };
   return <Dialog open={open} onClose={close} title="여행 저장·열기">
     <div className="project-controls">
+      {!canSave && saveHint && <p role="status">{saveHint}</p>}
       {canSave && <section>
         <h3>현재 여행 저장</h3>
         <p>설정과 재생 위치를 저장합니다. 원본 파일도 보관해 주세요.</p>

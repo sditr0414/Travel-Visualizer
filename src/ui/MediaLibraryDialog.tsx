@@ -7,6 +7,7 @@ import { filterLibrary, mediaDay } from '../media/library-search';
 import type { JourneyMedia } from '../types';
 
 const PAGE_SIZE = 24;
+const dateFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' });
 const SOURCES = { 'takeout-sidecar': 'Takeout', 'embedded-exif': '촬영 정보', 'filename-time': '파일명 추정', 'file-time': '수정 시각' };
 export function MediaLibraryDialog({ open, onClose, media, excluded, onToggle, onIncludeAll, captureTimeZone, onTimeZoneChange, onReveal, onVideoCopy }: {
   open: boolean; onClose: () => void; media: JourneyMedia[]; excluded: Set<string>; onToggle: (id: string) => void; onIncludeAll: () => void;
@@ -22,13 +23,15 @@ export function MediaLibraryDialog({ open, onClose, media, excluded, onToggle, o
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const abort = useRef<AbortController | null>(null);
+  // Keep search state across openings without scanning every file on each playback tick.
+  const entries = open ? media : [];
   const zone = draftZone ?? captureTimeZone;
-  const filtered = filterLibrary(media, query, day, inclusion, excluded);
+  const filtered = filterLibrary(entries, query, day, inclusion, excluded);
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const currentPage = Math.min(page, pages - 1);
   const visible = filtered.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
-  const included = media.filter(item => !excluded.has(item.id)).length;
-  const days = [...new Set(media.map(mediaDay))].sort();
+  const included = entries.filter(item => !excluded.has(item.id)).length;
+  const days = [...new Set(entries.map(mediaDay))].sort();
   const close = () => { abort.current?.abort(); setBusy(false); setMessage(''); setError(''); setDraftZone(null); onClose(); };
   const applyZone = async () => {
     const controller = new AbortController(); abort.current = controller;
@@ -61,7 +64,7 @@ export function MediaLibraryDialog({ open, onClose, media, excluded, onToggle, o
     <div className="library-list">{visible.map(item => <div key={item.id} className={`library-row ${excluded.has(item.id) ? 'is-excluded' : ''}`}>
       <label className="library-selection"><input type="checkbox" disabled={busy} checked={!excluded.has(item.id)} onChange={() => onToggle(item.id)} aria-label={`${item.kind === 'video' ? '영상' : '사진'} ${item.title} 감상에 포함`} />
       <span className="library-kind" aria-hidden="true">{item.kind === 'video' ? <Film size={19} /> : <Image size={19} />}</span>
-      <span className="library-info"><strong>{item.title}</strong><time dateTime={new Date(item.takenMs).toISOString()}>{new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' }).format(item.takenMs)}</time><span className={item.metadataSource === 'file-time' || item.metadataSource === 'filename-time' ? 'metadata-estimated' : ''}>{SOURCES[item.metadataSource]} · {item.positionSource === 'gps' ? `GPS 위치${gpsAccuracyLabel(item.gpsAccuracyM) ? ` · ${gpsAccuracyLabel(item.gpsAccuracyM)}` : ''}` : '경로 추정 위치'}</span></span></label>
+      <span className="library-info"><strong>{item.title}</strong><time dateTime={new Date(item.takenMs).toISOString()}>{dateFormat.format(item.takenMs)}</time><span className={item.metadataSource === 'file-time' || item.metadataSource === 'filename-time' ? 'metadata-estimated' : ''}>{SOURCES[item.metadataSource]} · {item.positionSource === 'gps' ? `GPS 위치${gpsAccuracyLabel(item.gpsAccuracyM) ? ` · ${gpsAccuracyLabel(item.gpsAccuracyM)}` : ''}` : '경로 추정 위치'}</span></span></label>
       <button type="button" className="text-button" disabled={busy || excluded.has(item.id)} title="모든 사진 모드에서 보기" aria-label={`${item.title} 장면 보기`} onClick={() => onReveal(item.id)}>장면 보기</button>
       {item.kind === 'video' && onVideoCopy && <button type="button" className="text-button" disabled={busy} aria-label={`${item.title} 호환 사본`} onClick={() => onVideoCopy(item)}>호환 사본</button>}
     </div>)}</div>

@@ -647,3 +647,41 @@ describe('route color boundary continuity', () => {
     }
   });
 });
+
+it('lets a planned overview zoom below street playback limits despite a positive offset', () => {
+  const plan = simplePlan();
+  const last = plan.frames.at(-1)!;
+  last.zoom = 1.4;
+  last.targetZoom = 1.4;
+  const jumpTo = vi.fn();
+  const player = new PlayerController({ getSource: () => undefined, jumpTo } as unknown as Map);
+  player.setZoomOffset(1.5);
+  player.loadPlan(plan);
+  player.seek(plan.durationSec);
+  expect(jumpTo.mock.calls.at(-1)?.[0].zoom).toBeCloseTo(1.4);
+  player.setLockToPosition(false);
+  expect(jumpTo.mock.calls.at(-1)?.[0].zoom).toBeCloseTo(1.4);
+});
+
+it('keeps the head inside the phone map after free camera zoom', () => {
+  const plan = simplePlan();
+  const first = plan.frames[0];
+  first.center = { ...first.position, lng: first.position.lng + 0.1 };
+  const jumpTo = vi.fn();
+  const player = new PlayerController({
+    getSource: () => undefined, jumpTo, getCanvas: () => ({ clientWidth: 390, clientHeight: 340 })
+  } as unknown as Map);
+  player.setLockToPosition(false);
+  player.setZoomOffset(1.5);
+  player.loadPlan(plan);
+  const camera = jumpTo.mock.calls.at(-1)?.[0];
+  expect(Math.abs(camera.center[0] - first.position.lng) * 512 * 2 ** camera.zoom / 360).toBeLessThan(160);
+});
+
+it('does not zoom closer for a day marker without photos', () => {
+  const jumpTo = vi.fn();
+  const player = new PlayerController({ getSource: () => undefined, jumpTo } as unknown as Map);
+  const plan = simplePlan();
+  player.loadPlan(plan, [{ id: '__day__:1', atSec: 0, durationSec: 2 }]);
+  expect(jumpTo.mock.calls.at(-1)?.[0].zoom).toBeCloseTo(plan.frames[0].zoom);
+});

@@ -88,29 +88,57 @@ export async function identifyTimeline(name: string, contents: string): Promise<
 export function mediaKey(item: Omit<MediaReference, 'excluded'>): string {
   return JSON.stringify([item.name, item.size, Math.trunc(item.lastModified)]);
 }
-export function referenceFor(item: JourneyMedia, manifest: LocalMediaManifest | null): Omit<MediaReference, 'excluded'> {
-  if (item.file) {
-    const path = item.file.webkitRelativePath;
-    return { name: path ? path.slice(path.indexOf('/') + 1) : item.file.name, size: item.file.size, lastModified: Math.trunc(item.file.lastModified) };
-  }
-  const local = manifest?.items.find(candidate => `local-${candidate.id}` === item.id);
-  if (!local) return fail('연결된 사진의 원본 정보를 확인할 수 없습니다. 사진을 다시 연결해 주세요.');
-  return { name: local.name, size: local.size, lastModified: Math.trunc(local.lastModified) };
+type FileIdentity = Omit<MediaReference, 'excluded'>;
+
+function referenceLookup(manifest: LocalMediaManifest | null) {
+  const local = new Map<string, LocalMediaManifest['items'][number]>(manifest?.items.map(item => [`local-${item.id}`, item] as const));
+  return (item: JourneyMedia): FileIdentity => {
+    if (item.file) {
+      const path = item.file.webkitRelativePath;
+      return { name: path ? path.slice(path.indexOf('/') + 1) : item.file.name, size: item.file.size, lastModified: Math.trunc(item.file.lastModified) };
+    }
+    const source = local.get(item.id);
+    if (!source) return fail('연결된 사진의 원본 정보를 확인할 수 없습니다. 사진을 다시 연결해 주세요.');
+    return { name: source.name, size: source.size, lastModified: Math.trunc(source.lastModified) };
+  };
 }
+
+export function referenceFor(item: JourneyMedia, manifest: LocalMediaManifest | null): FileIdentity {
+  return referenceLookup(manifest)(item);
+}
+
 export function projectMedia(items: JourneyMedia[], manifest: LocalMediaManifest | null, excluded: Set<string>): MediaReference[] {
-  return items.map(item => ({ ...referenceFor(item, manifest), excluded: excluded.has(item.id) }));
+  const lookup = referenceLookup(manifest);
+  return items.map(item => ({ ...lookup(item), excluded: excluded.has(item.id) }));
+}
+
+function basenameKey(reference: FileIdentity): string {
+  return mediaKey({ ...reference, name: reference.name.split('/').at(-1)! });
+}
+
+// Null marks an ambiguous identity. Never fall back to a basename for an ambiguous exact match.
+function addMatch(index: Map<string, JourneyMedia | null>, key: string, item: JourneyMedia) {
+  index.set(key, index.has(key) ? null : item);
 }
 
 export function reconnectMedia(references: MediaReference[], items: JourneyMedia[], manifest: LocalMediaManifest | null): { items: JourneyMedia[]; excluded: Set<string> } {
-  const index = items.map(item => ({ item, reference: referenceFor(item, manifest) }));
+  const lookup = referenceLookup(manifest);
+  const exact = new Map<string, JourneyMedia | null>();
+  const basenames = new Map<string, JourneyMedia | null>();
+  for (const item of items) {
+    const identity = lookup(item);
+    addMatch(exact, mediaKey(identity), item);
+    addMatch(basenames, basenameKey(identity), item);
+  }
   const selected: JourneyMedia[] = [], excluded = new Set<string>(), missing: string[] = [];
+  const used = new Set<string>();
   for (const reference of references) {
-    let matches = index.filter(candidate => mediaKey(candidate.reference) === mediaKey(reference));
-    // Selecting individual files loses their directory prefix. Only accept a unique match.
-    if (!matches.length) matches = index.filter(candidate => candidate.reference.name.split('/').at(-1) === reference.name.split('/').at(-1) && candidate.reference.size === reference.size && Math.trunc(candidate.reference.lastModified) === Math.trunc(reference.lastModified));
-    if (matches.length !== 1 || selected.some(item => item.id === matches[0].item.id)) { missing.push(reference.name); continue; }
-    selected.push(matches[0].item);
-    if (reference.excluded) excluded.add(matches[0].item.id);
+    const key = mediaKey(reference);
+    const match = exact.has(key) ? exact.get(key) : basenames.get(basenameKey(reference));
+    if (!match || used.has(match.id)) { missing.push(reference.name); continue; }
+    used.add(match.id);
+    selected.push(match);
+    if (reference.excluded) excluded.add(match.id);
   }
   if (missing.length) return fail(`원본 사진·영상 ${missing.length}개를 확인하지 못했습니다. 파일명·크기·수정 시각과 여행 기간을 확인하고 원래 폴더를 다시 선택해 주세요. 예: ${missing.slice(0, 3).join(', ')}`);
   return { items: selected, excluded };
