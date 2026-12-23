@@ -576,6 +576,7 @@ describe('App integration', () => {
     expect(rebuildButton).toBeEnabled();
     fireEvent.click(rebuildButton);
     await waitFor(() => expect(worker.plan).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByText('여행 설정').closest('details')).not.toHaveAttribute('open'));
     await waitFor(() => expect(screen.getByRole('button', { name: '재생' })).toBeEnabled());
     expect(screen.getByRole('button', { name: '경로 보기' })).toHaveClass('active');
   });

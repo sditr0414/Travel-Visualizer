@@ -1105,7 +1105,6 @@ export function App({ workerClient }: AppProps) {
         className="settings-panel"
         data-placement="topbar"
         open={settingsOpen}
-        onToggle={event => setSettingsOpen(event.currentTarget.open)}
         {...playbackChrome.interactionProps}
       >
         <summary onClick={event => { event.preventDefault(); if (!settingsOpen) pausePlayback(); setSettingsOpen(!settingsOpen); }}><span><Layers3 size={16} aria-hidden="true" /> 여행 설정</span><ChevronDown size={16} className="summary-chevron" aria-hidden="true" /></summary>
