@@ -49,7 +49,8 @@ test('files stay in the browser and a saved photo journey reopens after refresh'
   page.on('console', m => { if (m.type() === 'error' && /content security|refused to/i.test(m.text())) errors.push(m.text()); });
   const photoPath = info.outputPath('20260410_091500.png');
   await writeFile(photoPath, png);
-  await utimes(photoPath, new Date('2026-04-10T00:15:00Z'), new Date('2026-04-10T00:15:00Z'));
+  // Windows WebKit may round exact-second mtimes down on a second selection.
+  await utimes(photoPath, new Date('2026-04-10T00:15:00.500Z'), new Date('2026-04-10T00:15:00.500Z'));
   await page.goto('./');
   await loadLocalTimeline(page);
   await page.getByRole('button', { name: '재생', exact: true }).click();
@@ -79,7 +80,7 @@ test('files stay in the browser and a saved photo journey reopens after refresh'
   await page.getByLabel('프로젝트 타임라인 원본 선택').setInputFiles(timeline);
   const extra = info.outputPath('20260410_092000.png');
   await writeFile(extra, png);
-  await utimes(extra, new Date('2026-04-10T00:20:00Z'), new Date('2026-04-10T00:20:00Z'));
+  await utimes(extra, new Date('2026-04-10T00:20:00.500Z'), new Date('2026-04-10T00:20:00.500Z'));
   await page.getByLabel('프로젝트 사진 파일 선택').setInputFiles([photoPath, extra]);
   await page.getByRole('button', { name: '이 여행 복원', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '여행 저장·열기', exact: true })).toBeHidden();

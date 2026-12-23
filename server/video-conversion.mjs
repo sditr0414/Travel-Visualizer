@@ -44,6 +44,7 @@ export function createVideoConverter(outputRoot) {
       job.directory = await mkdtemp(join(outputRoot, 'copy-'));
       job.videoPath = join(job.directory, job.name);
       job.sidecarPath = job.videoPath + '.json';
+      signal.throwIfAborted();
       job.state = 'running';
       await new Promise((resolve, reject) => {
         const args = ['-hide_banner','-nostdin','-n','-protocol_whitelist','file,pipe','-i',item.path,
@@ -69,7 +70,7 @@ export function createVideoConverter(outputRoot) {
       job.state = 'verifying';
       const output = await probe(job.videoPath, signal);
       const video = output.streams.find(stream => stream.codec_type === 'video');
-      if (video?.codec_name !== 'h264' || !(video.width > 0) || Math.abs(Number(output.format?.duration) - duration) > 1) throw new Error('만든 사본의 영상 형식·길이를 확인하지 못했습니다.');
+      if (video?.codec_name !== 'h264' || !(video.width > 0) || !Number.isFinite(Number(output.format?.duration)) || Math.abs(Number(output.format.duration) - duration) > 1) throw new Error('만든 사본의 영상 형식·길이를 확인하지 못했습니다.');
       const after = await stat(item.path);
       if (after.size !== original.size || after.mtimeMs !== original.mtimeMs) throw new Error('변환 중 원본 파일이 변경되어 사본을 취소했습니다.');
       const sidecar = { title: job.name, photoTakenTime: { timestamp: String(metadata.takenMs / 1000) },
@@ -80,9 +81,17 @@ export function createVideoConverter(outputRoot) {
       signal.throwIfAborted();
       job.state = 'complete'; job.progress = 1;
     } catch (error) {
+      // A terminal status is also permission to retry. Finish cleanup first.
+      if (job.directory) {
+        try { await rm(job.directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 }); }
+        catch {
+          job.error = '미완성 사본을 지우지 못했습니다. 사본 폴더의 파일 사용 여부를 확인해 주세요.';
+          job.state = 'failed';
+          return;
+        }
+      }
       job.state = signal.aborted ? 'cancelled' : 'failed';
       job.error = signal.aborted ? null : (error?.code === 'ENOSPC' ? '사본을 저장할 공간이 부족합니다.' : error instanceof Error && !error.message.includes(item.path) ? error.message : '영상 정보를 읽지 못했습니다. 원본은 변경하지 않았습니다.');
-      if (job.directory) await rm(job.directory, { recursive: true, force: true }).catch(() => undefined);
     }
   }
   return {

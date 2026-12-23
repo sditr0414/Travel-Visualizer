@@ -94,3 +94,14 @@ test('an explicit port overrides PORT and invalid choices never open the default
   }
   assert.throws(() => resolvePort(['--port']), /포트 번호/);
 });
+
+test('remote photo coordinate services stay disabled even with the legacy opt-in', async t => {
+  const port = await vacantPort();
+  const { child } = launch('server/index.mjs', ['--production', '--port', String(port)], {
+    env: { ...env, TRAVEL_PLACE_REVERSE_URL: 'https://example.invalid/reverse', TRAVEL_ALLOW_PUBLIC_NOMINATIM: '1' }
+  });
+  t.after(() => stop(child));
+  await once(child, 'message');
+  const status = await fetch(`http://127.0.0.1:${port}/api/photo-place-status`);
+  assert.equal((await status.json()).available, false);
+});

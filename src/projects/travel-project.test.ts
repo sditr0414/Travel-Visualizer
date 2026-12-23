@@ -1,5 +1,5 @@
 import { DEFAULT_PREFERENCES } from '../settings/preferences';
-import { identifyTimeline, parseProject, projectMedia, reconnectMedia, type TravelProject } from './travel-project';
+import { identifyTimeline, parseProject, projectCandidates, projectMedia, reconnectMedia, type TravelProject } from './travel-project';
 import type { JourneyMedia } from '../types';
 
 function project(): TravelProject {
@@ -16,6 +16,14 @@ function photo(id: string, name: string, lastModified = 1000): JourneyMedia {
 }
 
 describe('local trip project', () => {
+  it('skips unrelated originals but preserves duplicate candidates and sidecars', () => {
+    const first = photo('a', 'photo.jpg').file!;
+    const second = photo('b', 'photo.jpg').file!;
+    const sidecar = new File(['{}'], 'photo.jpg.json');
+    const unrelated = photo('c', 'other.jpg').file!;
+    expect(projectCandidates(project().media, [first, unrelated, second, sidecar])).toEqual([first, second, sidecar]);
+  });
+
   it('round-trips explicit settings while dropping unknown fields and disabling online coordinates', () => {
     const original = project(); original.preferences.onlinePlaceLookup = true;
     const decoded = parseProject(JSON.stringify({ ...original, rawTimeline: { coordinates: [35,139] }, serverUrl: 'https://invalid.example' }));

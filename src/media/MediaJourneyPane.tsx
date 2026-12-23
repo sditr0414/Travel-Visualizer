@@ -60,7 +60,8 @@ const MEDIA_PRELOAD_TIMEOUT_MS = 6000;
 
 export function MediaJourneyPane({ summary, media, activeId, playing = false, elapsedSec = 0, videoMode, videoMuted, photoDisplaySec, mobilityClass, movementLabel, movementDate, movementSpeed, movementDistance, originCity, destinationCity, placeName, onFiles, emptyDescription, onOpenLibrary }: Props) {
   const dayCue = useMemo(() => dayMarkerCueFromId(activeId), [activeId]);
-  const active = dayCue ? null : media.find(item => item.id === activeId) ?? null;
+  const byId = useMemo(() => new Map(media.map(item => [item.id, item])), [media]);
+  const active = dayCue || !activeId ? null : byId.get(activeId) ?? null;
   const preloadedAssets = useMediaPreload(media, activeId, videoMode);
   const activeAsset = active ? preloadedAssets[active.id] : undefined;
   const desiredScene = useMemo<SceneDescriptor>(() => {
@@ -79,7 +80,7 @@ export function MediaJourneyPane({ summary, media, activeId, playing = false, el
         key: `photo:${active.id}`,
         item: active,
         place: formatPhotoPlace(placeName, originCity, destinationCity),
-        url: activeAsset?.url ?? active.sourceUrl ?? null
+        url: activeAsset?.url ?? localSource(active)
       };
     }
     if (media.length) {
@@ -205,7 +206,7 @@ function PhotoScene({ item, place, preloadedUrl, videoMode, videoMuted, playing,
     if (preloadedUrl || item.sourceUrl || !item.file || typeof URL.createObjectURL !== 'function') return null;
     return URL.createObjectURL(item.file);
   }, [item.file, item.sourceUrl, preloadedUrl]);
-  const url = preloadedUrl ?? item.sourceUrl ?? fallbackObjectUrl;
+  const url = preloadedUrl ?? localSource(item) ?? fallbackObjectUrl;
 
   useEffect(() => () => {
     if (fallbackObjectUrl) URL.revokeObjectURL(fallbackObjectUrl);
@@ -262,9 +263,21 @@ function MediaAsset({ item, url, videoMode, videoMuted, playing, elapsedSec }: {
       video.removeEventListener('loadedmetadata', synchronize);
       video.removeEventListener('loadeddata', synchronize);
     };
-  }, [item.kind, url, videoMode, videoMuted, playRequested, elapsedSec, blocked]);
+  }, [item.kind, url, videoMode, videoMuted, playRequested, elapsedSec, blocked, failed]);
 
-  if (failed) return <div className="media-load-error" role="status"><ImageOff size={24} /><strong>이 파일을 표시할 수 없어요</strong><span>지원되지 않는 형식이거나 파일을 읽을 수 없습니다. 사진은 JPEG·PNG, 영상은 H.264 MP4 등 브라우저에서 재생되는 형식으로 변환한 사본을 선택해 주세요. HEVC 영상은 브라우저에 따라 소리만 나오거나 화면이 없을 수 있습니다.</span></div>;
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || failed) return;
+    const fail = () => { video.pause(); setFailed(true); };
+    const timer = window.setTimeout(() => {
+      if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) fail();
+    }, 12000);
+    return () => window.clearTimeout(timer);
+  }, [failed, url]);
+
+  if (failed) return <div className="media-load-error" role="status"><ImageOff size={24} /><strong>이 파일을 표시할 수 없어요</strong><span>지원되지 않는 형식이거나 파일을 읽을 수 없습니다. 사진은 JPEG·PNG, 영상은 H.264 MP4 등 브라우저에서 재생되는 형식으로 변환한 사본을 선택해 주세요. HEVC 영상은 브라우저에 따라 소리만 나오거나 화면이 없을 수 있습니다.</span>
+    {item.kind === 'video' && localSource(item) && <span>사진 목록에서 이 영상의 ‘호환 사본’을 선택하면 첫 5초를 변환해 볼 수 있습니다.</span>}
+    <button type="button" className="text-button" onClick={() => { setBlocked(false); setFailed(false); }}>다시 불러오기</button></div>;
   return item.kind === 'image'
     ? <img src={url} alt={item.title} decoding="async" onError={() => setFailed(true)} />
     : <><video ref={videoRef} src={url} aria-label={item.title} muted={videoMuted} playsInline preload="auto" onLoadedData={event => {
@@ -290,8 +303,9 @@ function useMediaPreload(
   const handlesRef = useRef(new Map<string, PreloadHandle>());
   const lastActiveIdRef = useRef<string | null>(null);
 
+  const ordered = useMemo(() => [...media].sort((left, right) =>
+    left.playbackSec - right.playbackSec || left.takenMs - right.takenMs), [media]);
   useEffect(() => {
-    const ordered = [...media].sort((left, right) => left.playbackSec - right.playbackSec || left.takenMs - right.takenMs);
     const activeIndex = activeId ? ordered.findIndex(item => item.id === activeId) : -1;
     if (activeIndex >= 0) lastActiveIdRef.current = activeId;
     const lastActiveIndex = lastActiveIdRef.current
@@ -341,7 +355,7 @@ function useMediaPreload(
         }
       });
     }
-  }, [activeId, media, videoMode]);
+  }, [activeId, ordered, videoMode]);
 
   useEffect(() => () => {
     for (const handle of handlesRef.current.values()) handle.cleanup();
@@ -357,8 +371,13 @@ function mediaAssetSignature(item: JourneyMedia, videoMode: Props['videoMode']):
   return `${item.id}\0missing\0${item.kind}\0${videoMode}`;
 }
 
+function localSource(item: JourneyMedia): string | null {
+  return item.sourceUrl && /^\/api\/local-media\/[a-zA-Z0-9_-]+$/.test(item.sourceUrl) ? item.sourceUrl : null;
+}
+
 function mediaAssetUrl(item: JourneyMedia): { url: string; owned: boolean } | null {
-  if (item.sourceUrl) return { url: item.sourceUrl, owned: false };
+  const local = localSource(item);
+  if (local) return { url: local, owned: false };
   if (item.file && typeof URL.createObjectURL === 'function') return { url: URL.createObjectURL(item.file), owned: true };
   return null;
 }

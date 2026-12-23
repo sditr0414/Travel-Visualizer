@@ -31,7 +31,7 @@ export function ProjectDialog({ open, onClose, canSave, saveHint, onSave, onRest
       if (file.size > PROJECT_MAX_BYTES) throw new Error('프로젝트 파일은 10 MB 이하여야 합니다.');
       const parsed = parseProject(await file.text());
       if (current !== operation.current) return;
-      setProject(parsed); setName(parsed.name);
+      setProject(parsed);
     } catch (cause) { if (current === operation.current) setError(cause instanceof Error ? cause.message : '프로젝트를 읽지 못했습니다.'); }
   };
   const restore = async () => {
@@ -41,7 +41,7 @@ export function ProjectDialog({ open, onClose, canSave, saveHint, onSave, onRest
     setBusy(true); setError(''); setMessage('원본을 확인하고 있습니다.');
     try {
       await onRestore(project, timeline, media, controller.signal, next => { if (current === operation.current) setMessage(next); });
-      if (current === operation.current) close();
+      if (current === operation.current) { setName(project.name); close(); }
     } catch (cause) {
       if (current === operation.current) setError(cause instanceof Error ? cause.message : '복원하지 못했습니다. 기존 여행은 유지됩니다.');
     } finally { if (current === operation.current) setBusy(false); }

@@ -37,23 +37,32 @@ export async function analyzeMediaFilesInline(
   const sidecars = files.filter(file => SIDECAR_PATTERN.test(file.name) && file.size <= 3_000_000);
   const records: MediaMetadataRecord[] = [];
 
-  for (let index = 0; index < mediaEntries.length; index += 1) {
+  // Limit concurrent reads and retain input order for matching sidecars.
+  const batchSize = 4;
+  for (let index = 0; index < mediaEntries.length;) {
     signal?.throwIfAborted();
-    const { file, fileIndex } = mediaEntries[index];
-    const embedded = await readEmbeddedMetadata(file, timeZone);
-    const filenameTime = parseFilenameTimestamp(file.name, timeZone);
-    const source: MediaMetadataSource = embedded?.takenMs != null ? 'embedded-exif' : filenameTime != null ? 'filename-time' : 'file-time';
-    records.push({
-      fileIndex,
-      takenMs: embedded?.takenMs ?? filenameTime ?? Number(file.lastModified),
-      lat: embedded?.lat ?? null,
-      lng: embedded?.lng ?? null,
-      gpsAccuracyM: embedded?.gpsAccuracyM ?? null,
-      source,
-      title: cleanTitle(file.name)
+    // Report the first result before scheduling any more reads.
+    const batch = mediaEntries.slice(index, index + (index === 0 ? 1 : batchSize));
+    const metadata = await Promise.all(batch.map(({ file }) => readEmbeddedMetadata(file, timeZone)));
+    signal?.throwIfAborted();
+    batch.forEach(({ file, fileIndex }, offset) => {
+      const embedded = metadata[offset];
+      const filenameTime = parseFilenameTimestamp(file.name, timeZone);
+      const source: MediaMetadataSource = embedded?.takenMs != null ? 'embedded-exif' : filenameTime != null ? 'filename-time' : 'file-time';
+      records.push({
+        fileIndex,
+        takenMs: embedded?.takenMs ?? filenameTime ?? Number(file.lastModified),
+        lat: embedded?.lat ?? null,
+        lng: embedded?.lng ?? null,
+        gpsAccuracyM: embedded?.gpsAccuracyM ?? null,
+        source,
+        title: cleanTitle(file.name)
+      });
     });
-    if (index % 6 === 0 || index === mediaEntries.length - 1) {
-      onProgress?.({ phase: 'METADATA', processed: index + 1, total: mediaEntries.length, message: `${index + 1} / ${mediaEntries.length} 촬영 정보 분석` });
+    index += batch.length;
+    const processed = index;
+    if ((processed - 1) % 24 === 0 || processed === mediaEntries.length) {
+      onProgress?.({ phase: 'METADATA', processed, total: mediaEntries.length, message: `${processed} / ${mediaEntries.length} 촬영 정보 분석` });
       await yieldToBrowser();
     }
   }

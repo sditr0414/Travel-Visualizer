@@ -39,6 +39,12 @@ const baseProps = {
 };
 
 describe('MediaJourneyPane', () => {
+  it('does not render an off-device photo URL', () => {
+    const remote = { ...media, sourceUrl: 'https://invalid.example/photo.jpg' };
+    const { container } = render(<MediaJourneyPane media={[remote]} activeId={remote.id} {...baseProps} />);
+    expect(container.querySelector('img')).toBeNull();
+  });
+
   it('waits for loaded data before rejecting a video whose metadata is still loading', () => {
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
     try {
@@ -65,6 +71,8 @@ describe('MediaJourneyPane', () => {
       expect(container.querySelector('.media-load-error')).toHaveTextContent('H.264 MP4');
       expect(container.querySelector('video')).toBeNull();
       expect(pause).toHaveBeenCalled();
+      fireEvent.click(container.querySelector('.media-load-error button')!);
+      expect(container.querySelector('video')).not.toBeNull();
     } finally { pause.mockRestore(); }
   });
 

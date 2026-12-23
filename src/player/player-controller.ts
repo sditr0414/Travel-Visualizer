@@ -58,7 +58,7 @@ export class PlayerController {
   private lastTickAt = 0;
   private lastCamera: { center: Coordinate; zoom: number } | null = null;
   private lastFrame: PlaybackFrame | null = null;
-  private transition: { from: { center: Coordinate; zoom: number }; position: Coordinate | null; startSec: number; duration: number } | null = null;
+  private transition: { from: { center: Coordinate; zoom: number }; position: Coordinate | null; overview: boolean; startSec: number; duration: number } | null = null;
   private lastGeometryPosition = -1;
   private frameIndex = -1;
   private framePosition = -1;
@@ -397,7 +397,10 @@ export class PlayerController {
     const changesScene = previous?.kind === 'TRAVEL' && frame.kind === 'TRAVEL' && previous.sceneId !== frame.sceneId;
     const beginsOverview = previous?.kind === 'TRAVEL' && frame.kind === 'OUTRO';
     if (this.playing && this.lastCamera && (gap > 30 || changesScene || beginsOverview)) {
-      this.beginTransition({ center, zoom }, !beginsOverview);
+      // The planned outro already eases toward the overview. Blending toward
+      // that moving target a second time concentrates motion in the middle.
+      const duration = beginsOverview ? Math.min(3.2, this.plan.outroSec * 0.68) : 2;
+      this.beginTransition({ center, zoom }, !beginsOverview, duration, beginsOverview);
     }
     this.lastFrame = frame;
     const blending = Boolean(this.transition);
@@ -405,7 +408,16 @@ export class PlayerController {
       const blend = this.transition;
       const ratio = clamp((this.timeSec - blend.startSec) / blend.duration, 0, 1);
       const t = ratio * ratio * (3 - 2 * ratio);
-      center = interpolateCoordinate(blend.from.center, center, t);
+      const final = this.plan.frames.at(-1)!;
+      if (frame.kind === 'OUTRO' && final.targetZoom !== undefined && blend.overview) {
+        center = final.center;
+        zoom = overviewZoom(final, viewportAdjustment, this.zoomOffset);
+      }
+      // As the map recedes, keep pan distance proportional to the visible
+      // span. A linear geographic pan at street zoom can cross many screens.
+      const span = blend.overview ? blend.from.zoom - zoom : 0;
+      const pan = span > 0.01 ? (2 ** (span * t) - 1) / (2 ** span - 1) : t;
+      center = interpolateCoordinate(blend.from.center, center, pan);
       zoom = lerp(blend.from.zoom, zoom, t);
       if (frame.kind === 'TRAVEL' && blend.position) {
         frame = { ...frame, position: interpolateCoordinate(blend.position, frame.position, t) };
@@ -450,7 +462,7 @@ export class PlayerController {
             : frame));
         }
         this.setSource('route-progress', trail);
-      } else {
+      } else if (previous?.kind !== 'OUTRO' || force || !this.playing) {
         this.setSource('route-progress', this.fullRouteData);
       }
     }
@@ -464,10 +476,10 @@ export class PlayerController {
     this.lastGeometryPosition = -1;
   }
 
-  private beginTransition(to: { center: Coordinate; zoom: number }, moveHead: boolean, durationSec = 2): void {
+  private beginTransition(to: { center: Coordinate; zoom: number }, moveHead: boolean, durationSec = 2, overview = false): void {
     if (!this.lastCamera) return;
     this.transition = {
-      from: this.lastCamera,
+      from: this.lastCamera, overview,
       position: moveHead && this.lastFrame?.kind === 'TRAVEL' ? this.lastFrame.position : null,
       startSec: this.timeSec,
       duration: Math.max(1 / (this.plan?.fps || 60), Math.min(durationSec, this.getDuration() - this.timeSec))

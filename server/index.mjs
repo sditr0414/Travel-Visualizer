@@ -237,7 +237,7 @@ async function lookupPhotoPlace(provider, lat, lng, gpsAccuracyM) {
   endpoint.searchParams.set('accept-language', 'ko,en');
 
   const upstream = await fetch(endpoint, {
-    redirect: 'follow',
+    redirect: 'error',
     signal: AbortSignal.timeout(10_000),
     headers: {
       accept: 'application/json',
@@ -288,15 +288,15 @@ function resolvePlaceProvider() {
     console.warn('TRAVEL_PLACE_REVERSE_URL must use http or https; online place lookup is disabled.');
     return null;
   }
-  const isPublicOsmf = url.hostname.toLowerCase() === 'nominatim.openstreetmap.org';
-  if (isPublicOsmf && process.env.TRAVEL_ALLOW_PUBLIC_NOMINATIM !== '1') {
-    console.warn('Public OSMF Nominatim is not enabled for personal photo coordinates. Set TRAVEL_ALLOW_PUBLIC_NOMINATIM=1 only after reviewing its privacy/usage policy.');
+  // Never forward photo coordinates to a remote host, including via redirects.
+  if (!['127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password) {
+    console.warn('Photo place lookup requires a loopback IP address.');
     return null;
   }
   const configuredInterval = Number(process.env.TRAVEL_PLACE_MIN_INTERVAL_MS);
   const minIntervalMs = Number.isFinite(configuredInterval) && configuredInterval >= 0
     ? Math.min(60_000, configuredInterval)
-    : isPublicOsmf ? 1100 : 0;
+    : 0;
   const label = process.env.TRAVEL_PLACE_PROVIDER_LABEL?.trim() || url.hostname;
   return {
     url: url.toString(),

@@ -18,7 +18,7 @@ import { appReducer, initialAppState } from './state/app-reducer';
 import { SettingHelp } from './ui/SettingHelp';
 import { HelpDialog } from './ui/HelpDialog';
 import { ProjectDialog } from './ui/ProjectDialog';
-import { identifyTimeline, parseProject, projectMedia, reconnectMedia, type SourceIdentity, type TravelProject } from './projects/travel-project';
+import { identifyTimeline, parseProject, projectCandidates, projectMedia, reconnectMedia, type SourceIdentity, type TravelProject } from './projects/travel-project';
 import { MediaLibraryDialog } from './ui/MediaLibraryDialog';
 import { DEFAULT_PREFERENCES, usePreferences } from './settings/preferences';
 import { usePlaybackChrome } from './ui/playback-chrome';
@@ -57,6 +57,10 @@ interface AppliedPlanSettings {
 }
 
 type JourneyMode = 'ROUTE' | 'PHOTOS';
+
+function stackedSplit() {
+  return window.innerWidth <= 820 && !(window.innerWidth >= 568 && window.innerHeight <= 500 && window.innerWidth > window.innerHeight);
+}
 
 const PHOTO_MAP_MIN_DESKTOP = 0.38;
 const PHOTO_MAP_MIN_MOBILE = 0.34;
@@ -104,7 +108,8 @@ export function App({ workerClient }: AppProps) {
   const [mediaProgress, setMediaProgress] = useState<MediaImportProgress | null>(null);
   const [localMediaManifest, setLocalMediaManifest] = useState<LocalMediaManifest | null>(null);
   const [viewportHeight, setViewportHeight] = useState(() => window.innerHeight);
-  const [splitNarrow, setSplitNarrow] = useState(() => typeof window !== 'undefined' && window.innerWidth <= 820);
+  const [compactScreen, setCompactScreen] = useState(() => window.innerWidth <= 820);
+  const [splitNarrow, setSplitNarrow] = useState(() => typeof window !== 'undefined' && stackedSplit());
   const [desktopMapShare, setDesktopMapShare] = useState(PHOTO_MAP_MIN_DESKTOP);
   const [mobileMapShare, setMobileMapShare] = useState(PHOTO_MAP_MIN_MOBILE);
   const [activePlaceName, setActivePlaceName] = useState<string | null>(null);
@@ -146,7 +151,7 @@ export function App({ workerClient }: AppProps) {
   const playbackChrome = usePlaybackChrome({ playing: state.phase === 'playing', keepVisible: settingsOpen });
   const journeySummary = useMemo(() => state.plan ? buildJourneySummary(state.plan) : null, [state.plan]);
   const showJourneySummary = hud.overview || (hud.timeSec === 0 && state.phase !== 'playing');
-  const showBottomSceneDetails = Boolean(state.plan && journeyMode === 'ROUTE' && showBottomScene && !splitNarrow && !showJourneySummary);
+  const showBottomSceneDetails = Boolean(state.plan && journeyMode === 'ROUTE' && showBottomScene && !compactScreen && !showJourneySummary);
 
   const reportProgress = useCallback((progress: number, message: string) => {
     dispatch({ type: 'PROGRESS', progress, message });
@@ -411,8 +416,10 @@ export function App({ workerClient }: AppProps) {
   };
 
   // Reserve room for the toolbar, attribution, zoom buttons and playback controls.
-  const mobileMapMin = Math.min(0.72, Math.max(PHOTO_MAP_MIN_MOBILE, 260 / Math.max(1, viewportHeight)));
-  const mapShare = splitNarrow ? Math.max(mobileMapShare, mobileMapMin) : desktopMapShare;
+  // Reserve 200px for media and 260px for the map where space permits.
+  const mobileMapMax = Math.min(0.72, Math.max(0.52, Math.floor(100 * (1 - 200 / Math.max(1, viewportHeight))) / 100));
+  const mobileMapMin = Math.min(mobileMapMax, Math.max(PHOTO_MAP_MIN_MOBILE, Math.ceil(26000 / Math.max(1, viewportHeight)) / 100));
+  const mapShare = splitNarrow ? Math.min(mobileMapMax, Math.max(mobileMapShare, mobileMapMin)) : desktopMapShare;
   const mediaProgressValue = progressValue(mediaProgress);
 
   useEffect(() => {
@@ -634,7 +641,7 @@ export function App({ workerClient }: AppProps) {
   }, [map, state.phase]);
 
   useEffect(() => {
-    const onResize = () => { setSplitNarrow(window.innerWidth <= 820); setViewportHeight(window.innerHeight); };
+    const onResize = () => { setCompactScreen(window.innerWidth <= 820); setSplitNarrow(stackedSplit()); setViewportHeight(window.innerHeight); };
     window.addEventListener('resize', onResize, { passive: true });
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -791,7 +798,7 @@ export function App({ workerClient }: AppProps) {
   };
 
   const setMapShare = (value: number) => {
-    const limits = splitNarrow ? { min: mobileMapMin, max: 0.72 } : { min: PHOTO_MAP_MIN_DESKTOP, max: 0.78 };
+    const limits = splitNarrow ? { min: mobileMapMin, max: mobileMapMax } : { min: PHOTO_MAP_MIN_DESKTOP, max: 0.78 };
     const next = Math.min(limits.max, Math.max(limits.min, value));
     if (splitNarrow) setMobileMapShare(next);
     else setDesktopMapShare(next);
@@ -810,7 +817,7 @@ export function App({ workerClient }: AppProps) {
     if ((!splitNarrow && event.key === 'ArrowLeft') || (splitNarrow && event.key === 'ArrowUp')) next -= step;
     else if ((!splitNarrow && event.key === 'ArrowRight') || (splitNarrow && event.key === 'ArrowDown')) next += step;
     else if (event.key === 'Home') next = splitNarrow ? mobileMapMin : PHOTO_MAP_MIN_DESKTOP;
-    else if (event.key === 'End') next = splitNarrow ? 0.72 : 0.78;
+    else if (event.key === 'End') next = splitNarrow ? mobileMapMax : 0.78;
     else return;
     event.preventDefault();
     setMapShare(next);
@@ -861,6 +868,7 @@ export function App({ workerClient }: AppProps) {
       if (timelineFile) {
         if (timelineFile.size > 250 * 1024 * 1024) throw new Error('타임라인 원본은 250 MB 이하여야 합니다.');
         const text = await timelineFile.text();
+        signal.throwIfAborted();
         timeline = { text, identity: await identifyTimeline(timelineFile.name, text) };
       }
       signal.throwIfAborted();
@@ -878,10 +886,13 @@ export function App({ workerClient }: AppProps) {
         targetDurationSec: project.durationSec, viewportWidth: canvas.clientWidth || 1280, viewportHeight: canvas.clientHeight || 720,
         cameraMode: project.preferences.cameraMode, pacingMode: project.preferences.pacingMode, zoomOffset: project.preferences.zoomOffset }, report);
       signal.throwIfAborted();
-      const files = mediaFiles ?? (selectedMediaFilesRef.current.length ? selectedMediaFilesRef.current : null);
+      let files = mediaFiles ?? (selectedMediaFilesRef.current.length ? selectedMediaFilesRef.current : null);
       let loaded: JourneyMedia[] = [];
       if (project.media.length) {
-        if (files) loaded = (await loadJourneyMedia(files, result.plan, next => progress(next.message), signal, project.preferences.captureTimeZone)).all;
+        if (files) {
+          files = projectCandidates(project.media, files);
+          loaded = (await loadJourneyMedia(files, result.plan, next => progress(next.message), signal, project.preferences.captureTimeZone)).all;
+        }
         else if (localMediaManifest) loaded = (await loadLocalMediaManifest(localMediaManifest, result.plan, next => progress(next.message), signal, project.preferences.captureTimeZone)).all;
         else throw new Error('저장 당시의 사진·영상 원본 폴더를 선택해 주세요.');
       }
@@ -1024,7 +1035,7 @@ export function App({ workerClient }: AppProps) {
           aria-label="경로와 사진 영역 크기 조절"
           aria-orientation={splitNarrow ? 'horizontal' : 'vertical'}
           aria-valuemin={splitNarrow ? Math.round(mobileMapMin * 100) : 38}
-          aria-valuemax={splitNarrow ? 72 : 78}
+          aria-valuemax={splitNarrow ? Math.round(mobileMapMax * 100) : 78}
           aria-valuenow={Math.round(mapShare * 100)}
           aria-valuetext={`경로 ${Math.round(mapShare * 100)}%, 사진 ${100 - Math.round(mapShare * 100)}%`}
           onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)}
@@ -1158,7 +1169,7 @@ export function App({ workerClient }: AppProps) {
           {journeyMode === 'PHOTOS' && <SettingHelp title="지도·사진 화면 비율" description="슬라이더를 누르거나 방향키로 지도와 사진의 화면 비율을 조절합니다. 바로 적용됩니다."><label className="range-field">
             <span><span>지도·사진 화면 비율</span><output>지도 {Math.round(mapShare * 100)}%</output></span>
             <input type="range" aria-label="지도·사진 화면 비율" aria-valuetext={`지도 ${Math.round(mapShare * 100)}%, 사진 ${100 - Math.round(mapShare * 100)}%`}
-              min={splitNarrow ? Math.ceil(mobileMapMin * 100) : 38} max={splitNarrow ? 72 : 78} step="1"
+              min={splitNarrow ? Math.round(mobileMapMin * 100) : 38} max={splitNarrow ? Math.round(mobileMapMax * 100) : 78} step="1"
               value={Math.round(mapShare * 100)} onChange={event => setMapShare(Number(event.target.value) / 100)} />
           </label></SettingHelp>}
 
@@ -1199,7 +1210,7 @@ export function App({ workerClient }: AppProps) {
             {localFeatures && <div className="toggle-list">
               <SettingHelp title="정확한 장소 온라인 확인" description={placeLookupStatus.available
                 ? `GPS가 충분히 신뢰되는 사진만 ${placeLookupStatus.provider ?? '설정된 장소 서비스'}에 좌표를 보내 정확한 장소명을 확인합니다.\n사진 원본과 타임라인은 보내지 않으며 확인한 장소는 이 PC에 저장합니다.`
-                : '별도의 장소 서비스 연결이 필요합니다.\n연결하지 않아도 사진과 여행 경로를 감상할 수 있습니다.\n연결 방법은 사용 안내에서 확인하세요.'}>
+                : '이 컴퓨터에서 실행 중인 장소 서비스가 필요합니다.\n연결하지 않아도 사진과 여행 경로를 감상할 수 있습니다.\n연결 방법은 사용 안내에서 확인하세요.'}>
                 <div className="setting-checkbox"><input
                   type="checkbox"
                   aria-label="정확한 장소 온라인 확인"
@@ -1264,7 +1275,7 @@ export function App({ workerClient }: AppProps) {
           </label></SettingHelp>
 
           <div className="toggle-list">
-            {!splitNarrow && <SettingHelp title="현재 장면 하단에 표시" description="PC에서 현재 장면을 하단으로 옮겨 이동 지역·여행 시각·구간 정보를 표시합니다. 바로 적용되며 다음 실행에도 유지됩니다."><div className="setting-checkbox"><input type="checkbox" aria-label="현재 장면 하단에 표시" checked={showBottomScene} onChange={event => updatePreference('showBottomScene', event.target.checked)} /><span>현재 장면 하단에 표시</span></div></SettingHelp>}
+            {!compactScreen && <SettingHelp title="현재 장면 하단에 표시" description="PC에서 현재 장면을 하단으로 옮겨 이동 지역·여행 시각·구간 정보를 표시합니다. 바로 적용되며 다음 실행에도 유지됩니다."><div className="setting-checkbox"><input type="checkbox" aria-label="현재 장면 하단에 표시" checked={showBottomScene} onChange={event => updatePreference('showBottomScene', event.target.checked)} /><span>현재 장면 하단에 표시</span></div></SettingHelp>}
             <SettingHelp title="항공 경로 포함" description={"비행 구간을 경로에 포함합니다.\n변경 후 경로 다시 만들기를 눌러 적용하세요."}><div className="setting-checkbox"><input type="checkbox" aria-label="항공 경로 포함" aria-description="비행 구간을 경로에 포함합니다. 변경 후 경로 다시 만들기를 눌러 적용하세요." checked={includeFlights} onChange={event => updatePreference('includeFlights', event.target.checked)} /><span>항공 경로 포함</span></div></SettingHelp>
             <SettingHelp title="현재 위치 따라가기" description={"켜면 이동 위치를 지도 중앙에 둡니다.\n끄면 진행 방향과 주변 경로가 보이도록 카메라가 이동합니다.\n바로 적용됩니다."}><div className="setting-checkbox"><input type="checkbox" aria-label="현재 위치 따라가기" aria-description="켜면 이동 위치를 지도 중앙에 둡니다. 끄면 진행 방향과 주변 경로가 보이도록 카메라가 이동합니다. 바로 적용됩니다." checked={lockToPosition} onChange={event => updatePreference('lockToPosition', event.target.checked)} /><span>현재 위치 따라가기</span></div></SettingHelp>
             <SettingHelp title="일시정지 시 전체 경로 표시" description={"일시정지한 장면에 전체 경로를 함께 표시합니다.\n기본값은 꺼짐이며, 두 감상 모드에 바로 적용됩니다.\n전체 경로 버튼과 여행 전체 화면은 이 설정과 관계없이 경로를 보여줍니다."}><div className="setting-checkbox"><input type="checkbox" aria-label="일시정지 시 전체 경로 표시" aria-description="일시정지한 장면에 전체 경로를 함께 표시합니다. 기본값은 꺼짐이며, 두 감상 모드에 바로 적용됩니다. 전체 경로 버튼과 여행 전체 화면은 이 설정과 관계없이 경로를 보여줍니다." checked={showFullRouteWhenPaused} onChange={event => updatePreference('showFullRouteWhenPaused', event.target.checked)} /><span>일시정지 시 전체 경로 표시</span></div></SettingHelp>
@@ -1373,7 +1384,11 @@ function fitJourneyOverview(map: MapLibreMap, plan: PlaybackPlan, duration = 0):
   const bounds = points.reduce((b, p) => [Math.min(b[0], p.lng), Math.min(b[1], p.lat), Math.max(b[2], p.lng), Math.max(b[3], p.lat)], [Infinity, Infinity, -Infinity, -Infinity]);
   map.setLayoutProperty('route-all', 'visibility', 'visible');
   const height = map.getCanvas().clientHeight;
-  map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: Math.min(65, Math.max(20, height * 0.15)), maxZoom: 14, duration: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : duration });
+  const edge = Math.min(65, Math.max(20, height * 0.15));
+  const padding = height >= 230 && height <= 500
+    ? { top: 68, bottom: 86, left: 22, right: 50 }
+    : edge;
+  map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding, maxZoom: 14, duration: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 0 : duration });
 }
 
 function formatClock(seconds: number): string {

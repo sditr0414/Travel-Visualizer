@@ -112,8 +112,15 @@ export function projectMedia(items: JourneyMedia[], manifest: LocalMediaManifest
   return items.map(item => ({ ...lookup(item), excluded: excluded.has(item.id) }));
 }
 
+/** Skip unrelated media before EXIF/video reads. Keep all ambiguous
+ * candidates for the strict reconnect check, and retain sidecar files. */
+export function projectCandidates(references: MediaReference[], files: File[]): File[] {
+  const keys = new Set(references.map(basenameKey));
+  return files.filter(file => /[.]json$/i.test(file.name) || keys.has(basenameKey(file)));
+}
+
 function basenameKey(reference: FileIdentity): string {
-  return mediaKey({ ...reference, name: reference.name.split('/').at(-1)! });
+  return mediaKey({ size: reference.size, lastModified: reference.lastModified, name: reference.name.split('/').at(-1)! });
 }
 
 // Null marks an ambiguous identity. Never fall back to a basename for an ambiguous exact match.

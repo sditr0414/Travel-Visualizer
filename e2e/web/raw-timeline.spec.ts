@@ -35,7 +35,8 @@ test('raw-only Timeline opens, plays, connects photos and restores from a saved 
   const photo = { name: '20260410_090500.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') };
   const photoPath = info.outputPath(photo.name);
   await writeFile(photoPath, photo.buffer);
-  await utimes(photoPath, new Date('2026-04-10T00:05:00Z'), new Date('2026-04-10T00:05:00Z'));
+  // Windows WebKit may round exact-second mtimes down on a second selection.
+  await utimes(photoPath, new Date('2026-04-10T00:05:00.500Z'), new Date('2026-04-10T00:05:00.500Z'));
   await page.getByRole('button', { name: '사진 여정', exact: true }).click();
   await page.locator('.media-import-row input[type=file]').first().setInputFiles(photoPath);
   await expect(play).toBeEnabled();

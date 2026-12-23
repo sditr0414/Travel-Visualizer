@@ -33,6 +33,9 @@ test('single video copy preserves originals and metadata, avoids collisions and 
  assert.notEqual(converter.artifact(second.id,'video').name,artifact.name);
  const cancelling=converter.start(item,metadata,false);await until(()=>converter.get(cancelling.id),job=>job.state==='running');converter.cancel(cancelling.id);
  await until(()=>converter.get(cancelling.id),job=>job.state==='cancelled');
+ const retry=converter.start(item,metadata,true);
+ converter.cancel(retry.id);
+ await until(()=>converter.get(retry.id),job=>job.state==='cancelled');
  await converter.stop();assert.equal(converter.artifact(cancelling.id,'video'),null);assert.equal((await readdir(outputs)).length,2);
  assert.equal(await hash(),originalHash);assert.equal((await stat(source)).mtimeMs,before.mtimeMs);
  assert.throws(()=>converter.start({...item,size:0,kind:'image'},metadata),/영상 한 개/);

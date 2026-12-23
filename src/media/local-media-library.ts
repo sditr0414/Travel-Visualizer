@@ -28,11 +28,12 @@ export async function loadLocalMediaManifest(
 ): Promise<JourneyMediaLibrary> {
   const mapped: JourneyMedia[] = [];
   const updates: CachedMetadataUpdate[] = [];
+  const zone = resolvedCaptureTimeZone(timeZone);
   const concurrency = 8;
   for (let offset = 0; offset < manifest.items.length; offset += concurrency) {
     signal?.throwIfAborted();
     const batch = manifest.items.slice(offset, offset + concurrency);
-    const analyzed = await Promise.all(batch.map(item => analyzeLocalItem(item, signal, resolvedCaptureTimeZone(timeZone))));
+    const analyzed = await Promise.all(batch.map(item => analyzeLocalItem(item, signal, zone)));
     signal?.throwIfAborted();
     for (const { item, metadata, shouldCache } of analyzed) {
       if (!Number.isFinite(metadata.takenMs)) continue;
@@ -66,6 +67,10 @@ export async function loadLocalMediaManifest(
       }
     }
     const processed = Math.min(offset + batch.length, manifest.items.length);
+    // Cached batches may resolve entirely as microtasks. Let input and
+    // cancellation run even if no file I/O is pending.
+    if (processed % 256 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    signal?.throwIfAborted();
     onProgress?.({ phase: 'METADATA', processed, total: manifest.items.length, message: `${processed} / ${manifest.items.length} 촬영 정보 확인` });
   }
   if (updates.length) await saveMetadataCache(updates, signal);

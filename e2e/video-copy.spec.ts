@@ -23,6 +23,11 @@ test('video copy is explicit, reports progress and cancels when closed', async (
   await dialog.getByRole('button', { name: 'H.264 사본 만들기' }).click();
   await expect(dialog.getByRole('progressbar')).toHaveAttribute('value', '0.4');
   await expect(dialog.getByRole('button', { name: 'H.264 사본 만들기' })).toBeDisabled();
+  await dialog.getByRole('button', { name: '사본 만들기 취소' }).click();
+  await expect(dialog.getByRole('status')).toContainText('취소했습니다');
+  cancelled = 0;
+  await dialog.getByRole('button', { name: 'H.264 사본 다시 만들기' }).click();
+  await expect(dialog.getByRole('progressbar')).toBeVisible();
   await page.getByRole('button', { name: '호환 영상 사본 닫기' }).click();
   await expect.poll(() => cancelled).toBeGreaterThan(0);
   await expect(dialog).toBeHidden();

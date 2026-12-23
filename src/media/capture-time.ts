@@ -19,9 +19,9 @@ export function captureTimestamp(parts: number[], zone = 'DEVICE'): number | nul
   if (new Date(wall).getUTCDate() !== day) return null;
   const timeZone = resolvedCaptureTimeZone(zone);
   if (/^[+-]\d{2}:\d{2}$/.test(timeZone)) return validCaptureTimeZone(timeZone) ? wall - offsetMinutes(timeZone) * 60_000 : null;
-  if (!validCaptureTimeZone(timeZone)) return null;
   let formatter = formatters.get(timeZone);
   if (!formatter) {
+    if (!validCaptureTimeZone(timeZone)) return null;
     formatter = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
     formatters.set(timeZone, formatter);
   }
