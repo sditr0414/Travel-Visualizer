@@ -128,6 +128,8 @@ export function App({ workerClient }: AppProps) {
   const manualTimelineSelectedRef = useRef(false);
   const manualMediaSelectedRef = useRef(false);
   const selectedMediaFilesRef = useRef<File[]>([]);
+  // Keep the project selection when its source folder also contains unrelated files.
+  const restoredMediaIdsRef = useRef<Set<string> | null>(null);
   const lastLocalMediaPlanRef = useRef<PlaybackPlan | null>(null);
   const mediaLibraryLoadedRef = useRef(false);
   const mediaRef = useRef<JourneyMedia[]>([]);
@@ -314,6 +316,13 @@ export function App({ workerClient }: AppProps) {
 
   const photoDetailZoom = photoDetailZoomMode === 'AUTO' ? photoDetailZoomStrength : 0;
 
+  const projectSelection = useCallback((loaded: { all: JourneyMedia[]; preview: JourneyMedia[] }, plan: PlaybackPlan) => {
+    const ids = restoredMediaIdsRef.current;
+    if (!ids) return loaded;
+    const all = organizeJourneyMedia(loaded.all.filter(item => ids.has(item.id)), plan, 'ALL');
+    return { all, preview: organizeJourneyMedia(all, plan, 'PREVIEW') };
+  }, []);
+
   const attachMediaFiles = useCallback(async (files: File[], plan: PlaybackPlan, activatePhotoJourney = true) => {
     mediaAbortRef.current?.abort();
     const controller = new AbortController();
@@ -325,13 +334,17 @@ export function App({ workerClient }: AppProps) {
     setMediaProgress({ phase: 'PREPARE', processed: 0, total: files.length, message: '사진과 영상을 확인하고 있습니다.' });
     pausePlayback();
     try {
-      const loaded = await loadJourneyMedia(files, plan, progress => {
+      const imported = await loadJourneyMedia(files, plan, progress => {
         if (operation === mediaOperationRef.current) setMediaProgress(progress);
       }, controller.signal, captureTimeZone);
       if (operation !== mediaOperationRef.current) return;
-      if (selectedMediaFilesRef.current !== files) setExcludedMedia(new Set());
+      if (selectedMediaFilesRef.current !== files) {
+        restoredMediaIdsRef.current = null;
+        setExcludedMedia(new Set());
+      }
       selectedMediaFilesRef.current = files;
-      setSelectedMediaSummary({ name: files[0]?.webkitRelativePath?.split('/')[0] || '선택한 파일', count: files.filter(isMediaFile).length });
+      const loaded = projectSelection(imported, plan);
+      setSelectedMediaSummary({ name: files[0]?.webkitRelativePath?.split('/')[0] || '선택한 파일', count: restoredMediaIdsRef.current ? loaded.all.length : files.filter(isMediaFile).length });
       retryMediaRef.current = null;
       setMediaLibrary(loaded);
       mediaLibraryLoadedRef.current = true;
@@ -343,7 +356,7 @@ export function App({ workerClient }: AppProps) {
     } finally {
       if (operation === mediaOperationRef.current) setMediaLoading(false);
     }
-  }, [captureTimeZone, changeJourneyMode, pausePlayback]);
+  }, [captureTimeZone, changeJourneyMode, pausePlayback, projectSelection]);
 
   const attachLocalMedia = useCallback(async (manifest: LocalMediaManifest, plan: PlaybackPlan, activatePhotoJourney = true) => {
     if (lastLocalMediaPlanRef.current === plan) return;
@@ -358,11 +371,12 @@ export function App({ workerClient }: AppProps) {
     setMediaProgress({ phase: 'BUILD', processed: 0, total: manifest.count, message: '기본 사진 폴더를 여행 경로에 연결하고 있습니다.' });
     pausePlayback();
     try {
-      const loaded = await loadLocalMediaManifest(manifest, plan, progress => {
+      const imported = await loadLocalMediaManifest(manifest, plan, progress => {
         if (operation === mediaOperationRef.current) setMediaProgress(progress);
       }, controller.signal, captureTimeZone);
       if (operation !== mediaOperationRef.current) return;
       retryMediaRef.current = null;
+      const loaded = projectSelection(imported, plan);
       setMediaLibrary(loaded);
       mediaLibraryLoadedRef.current = true;
       if (activatePhotoJourney) changeJourneyMode('PHOTOS', true);
@@ -375,7 +389,7 @@ export function App({ workerClient }: AppProps) {
     } finally {
       if (operation === mediaOperationRef.current) setMediaLoading(false);
     }
-  }, [captureTimeZone, changeJourneyMode, pausePlayback]);
+  }, [captureTimeZone, changeJourneyMode, pausePlayback, projectSelection]);
 
   const retryMediaImport = () => {
     const retry = retryMediaRef.current;
@@ -628,17 +642,24 @@ export function App({ workerClient }: AppProps) {
   useEffect(() => {
     if (!map) return;
     let frame = 0;
+    const deadline = performance.now() + 800;
     const settleViewport = () => {
       const shell = shellRef.current;
       if (!shell) return;
       const container = map.getContainer();
-      const width = Math.round(shell.clientWidth * (journeyMode === 'PHOTOS' && !splitNarrow ? mapShare : 1));
-      const height = Math.round(shell.clientHeight * (journeyMode === 'PHOTOS' && splitNarrow ? mapShare : 1));
+      const expectedWidth = Math.round(shell.clientWidth * (journeyMode === 'PHOTOS' && !splitNarrow ? mapShare : 1));
+      const expectedHeight = Math.round(shell.clientHeight * (journeyMode === 'PHOTOS' && splitNarrow ? mapShare : 1));
       // A fixed timeout can run before the last CSS transition frame (notably
       // in WebKit or reduced-motion mode). Native camera easing captures its
       // viewport anchor, so wait for the actual destination dimensions.
-      if (container.clientWidth !== width || container.clientHeight !== height) {
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      if ((Math.abs(width - expectedWidth) > 1 || Math.abs(height - expectedHeight) > 1) && performance.now() < deadline) {
         frame = window.requestAnimationFrame(settleViewport);
+        return;
+      }
+      if (!width || !height) {
+        modeCameraPendingRef.current = false;
         return;
       }
       map.resize();
@@ -715,11 +736,12 @@ export function App({ workerClient }: AppProps) {
     pausePlayback();
     const plan = state.plan;
     const files = selectedMediaFilesRef.current;
-    const loaded = files.length
+    const imported = files.length
       ? await loadJourneyMedia(files, plan, next => progress(next.message), signal, timeZone)
       : localMediaManifest ? await loadLocalMediaManifest(localMediaManifest, plan, next => progress(next.message), signal, timeZone)
       : { all: [], preview: [] };
     signal.throwIfAborted();
+    const loaded = projectSelection(imported, plan);
     preparedMediaPlanRef.current = plan;
     lastLocalMediaPlanRef.current = plan;
     setMediaLibrary(loaded);
@@ -814,7 +836,8 @@ export function App({ workerClient }: AppProps) {
       media: projectMedia(mediaLibrary.all, localMediaManifest, excludedMedia),
       captureTimeZone: resolvedCaptureTimeZone(captureTimeZone)
     };
-    const contents = JSON.stringify(parseProject(JSON.stringify(project)), null, 2);
+    // Keep the validated fields and avoid pushing a near-limit file over 10 MB with indentation.
+    const contents = JSON.stringify(parseProject(JSON.stringify(project)));
     const url = URL.createObjectURL(new Blob([contents], { type: 'application/json' }));
     const anchor = document.createElement('a'); anchor.href = url;
     anchor.download = `${name.replace(/[\\/:*?"<>|]/g, '_')}.travel-camera.json`;
@@ -870,6 +893,7 @@ export function App({ workerClient }: AppProps) {
       clientRef.current.dispose(); clientRef.current = candidate; committed = true;
       activeTimelineRef.current = timeline;
       manualMediaSelectedRef.current = true;
+      restoredMediaIdsRef.current = new Set(reconnected.items.map(item => item.id));
       selectedMediaFilesRef.current = files ?? [];
       preparedMediaPlanRef.current = result.plan;
       lastLocalMediaPlanRef.current = result.plan;
@@ -1128,8 +1152,8 @@ export function App({ workerClient }: AppProps) {
             </div>
           </section>
 
-            <SettingHelp title="지도 확대" description={"왼쪽은 넓게, 오른쪽은 자세히 봅니다.\n바로 적용됩니다."}><label className="range-field"><span><span>지도 확대</span><output>{formatSigned(zoomOffset)}</output></span>
-              <input aria-label="지도 확대" aria-description="왼쪽은 넓게, 오른쪽은 자세히 봅니다. 바로 적용됩니다." type="range" min="-1.5" max="1.5" step="0.1" value={zoomOffset} onChange={event => updatePreference('zoomOffset', Number(event.target.value))} />
+            <SettingHelp title="지도 확대" description={"왼쪽은 넓게, 오른쪽은 자세히 봅니다. 마지막에는 전체 경로에 맞춥니다.\n바로 적용됩니다."}><label className="range-field"><span><span>지도 확대</span><output>{formatSigned(zoomOffset)}</output></span>
+              <input aria-label="지도 확대" aria-description="왼쪽은 넓게, 오른쪽은 자세히 봅니다. 마지막에는 전체 경로에 맞춥니다. 바로 적용됩니다." type="range" min="-1.5" max="1.5" step="0.1" value={zoomOffset} onChange={event => updatePreference('zoomOffset', Number(event.target.value))} />
             </label></SettingHelp>
 
           {journeyMode === 'PHOTOS' && <SettingHelp title="지도·사진 화면 비율" description="슬라이더를 누르거나 방향키로 지도와 사진의 화면 비율을 조절합니다. 바로 적용됩니다."><label className="range-field">
@@ -1315,7 +1339,9 @@ export function App({ workerClient }: AppProps) {
       {mapNotice && !state.error && <aside className="map-recovery" role="status"><p>{mapNotice}</p><button type="button" onClick={() => { pausePlayback(); mapRef.current = null; mapFailureRef.current = null; setMap(null); setMapNotice(null); setMapRequested(true); setMapRevision(value => value + 1); }}>지도 다시 연결</button><button type="button" onClick={() => setMapNotice(null)} aria-label="지도 안내 닫기">닫기</button></aside>}
       <MediaLibraryDialog captureTimeZone={captureTimeZone} onTimeZoneChange={reinterpretMediaTime} onReveal={revealMedia} onVideoCopy={localFeatures ? item => { setLibraryOpen(false); setCopyVideo(item); } : undefined} open={libraryOpen} onClose={() => setLibraryOpen(false)} media={mediaLibrary.all} excluded={excludedMedia}
         onToggle={id => setExcludedMedia(current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; })} onIncludeAll={() => setExcludedMedia(new Set())} />
-      <ProjectDialog open={projectOpen} onClose={() => setProjectOpen(false)} canSave={Boolean(state.plan && !busy && !planNeedsRebuild)} onSave={saveProject} onRestore={restoreProject} />
+      <ProjectDialog open={projectOpen} onClose={() => setProjectOpen(false)} canSave={Boolean(state.plan && !busy && !planNeedsRebuild)}
+        saveHint={state.plan && planNeedsRebuild ? '현재 여행을 저장하려면 여행 설정에서 먼저 ‘경로 다시 만들기’를 눌러 주세요.' : undefined}
+        onSave={saveProject} onRestore={restoreProject} />
       {copyVideo && <VideoCopyDialog item={copyVideo} onClose={() => setCopyVideo(null)} />}
       <HelpDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
     </main>
