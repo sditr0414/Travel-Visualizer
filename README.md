@@ -8,20 +8,18 @@
 
 <table>
   <tr>
-    <th width="50%">사진 여정</th>
     <th width="50%">경로 보기</th>
+    <th width="50%">사진 여정</th>
   </tr>
   <tr>
-    <td><img src="docs/assets/demos/photos-preview.gif" width="100%" alt="사진이 촬영 순서대로 바뀌고 지도에 그때의 위치가 표시되는 모습"></td>
     <td><img src="docs/assets/demos/route-preview.gif" width="100%" alt="지도 위에서 현재 위치가 이동하고 구간별 이동수단과 거리가 바뀌는 모습"></td>
+    <td><img src="docs/assets/demos/photos-preview.gif" width="100%" alt="사진이 촬영 순서대로 바뀌고 지도에 그때의 위치가 표시되는 모습"></td>
   </tr>
   <tr>
-    <td valign="top">지도가 사진을 찍은 곳에서 잠시 멈춥니다. 한곳에서 연달아 찍은 사진은 대표 사진만 볼 수도 있습니다.</td>
     <td valign="top">기차를 탄 구간부터 역에서 걸어간 길까지, 이동수단과 거리, 속도를 지도에서 확인합니다.</td>
+    <td valign="top">지도가 사진을 찍은 곳에서 잠시 멈춥니다. 한곳에서 연달아 찍은 사진은 대표 사진만 볼 수도 있습니다.</td>
   </tr>
 </table>
-
-<p align="center"><sub>15일간의 일본 여행 · 이전 버전에서 녹화한 화면</sub></p>
 
 ## 내 여행 열기
 
