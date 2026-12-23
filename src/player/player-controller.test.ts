@@ -473,6 +473,64 @@ describe('playback continuity', () => {
   }
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it('holds a photo at the exact travel endpoint before showing the overview', () => {
+    const p = playback();
+    const plan = simplePlan();
+    p.player.loadPlan(plan, [{ id: 'last', atSec: plan.travelDurationSec, durationSec: 3 }]);
+    p.player.seek(3.49);
+    expect(p.onFrame.mock.calls.at(-1)?.[0].kind).toBe('TRAVEL');
+    expect(p.onFrame.mock.calls.at(-1)?.[3]).toBe('last');
+    p.player.seek(3.5);
+    expect(p.onFrame.mock.calls.at(-1)?.[0].kind).toBe('OUTRO');
+    p.player.dispose();
+  });
+
+  it('keeps the starting point on screen while zooming from an overview', () => {
+    const p = playback();
+    const plan = simplePlan();
+    p.player.loadPlan(plan, [{ id: 'photo', atSec: 0, durationSec: 3 }]);
+    p.getCenter.mockReturnValue({ lng: 121, lat: 37.5 });
+    p.getZoom.mockReturnValue(5);
+    p.player.play();
+    for (let ms = 50; ms <= 2000; ms += 50) {
+      p.tick(ms);
+      const camera = p.jumpTo.mock.calls.at(-1)![0];
+      const offsetPx = Math.abs(camera.center[0] - 127) / 360 * 512 * 2 ** camera.zoom;
+      expect(offsetPx).toBeLessThan(p.canvas.clientWidth / 2);
+    }
+    p.player.dispose();
+  });
+
+  it('anticipates fast travel on either side of a photo without changing the stop clock', () => {
+    const p = playback();
+    const plan = simplePlan();
+    const first = plan.frames[0];
+    if (first.kind !== 'TRAVEL') throw new Error('fixture shape changed');
+    plan.fps = 20;
+    plan.durationSec = 6;
+    plan.frames = Array.from({ length: 121 }, (_, i) => ({
+      ...first, timeSec: i / 20, cameraMode: 'AUTO' as const, lockedZoom: 13,
+      position: { ...first.position, lng: 127 + 0.01 * Math.max(0, i - 20) }
+    }));
+    p.player.loadPlan(plan, [{ id: 'photo', atSec: 2, durationSec: 3 }]);
+    p.player.play();
+    const held: number[] = [];
+    for (let ms = 50; ms <= 6000; ms += 50) {
+      const old = p.jumpTo.mock.calls.at(-1)![0];
+      p.tick(ms);
+      const now = p.jumpTo.mock.calls.at(-1)![0];
+      const speed = Math.abs(now.center[0] - old.center[0]) * 512 * 2 ** now.zoom * 20 / 360;
+      expect(speed).toBeLessThan(320);
+      if (ms >= 2050 && ms < 5000) {
+        expect(now.center[0]).toBeCloseTo(127.2, 6);
+        held.push(now.zoom);
+      }
+    }
+    expect(Math.max(...held) - Math.min(...held)).toBeLessThan(0.4);
+    expect(p.player.getDuration()).toBe(9);
+    p.player.dispose();
+  });
+
   it('restores a paused photo session without resetting its dwell zoom or clock', () => {
     const p = playback();
     const stops = [{ id: 'photo', atSec: 0, durationSec: 3 }];

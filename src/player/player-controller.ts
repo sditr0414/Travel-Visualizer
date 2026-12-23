@@ -85,6 +85,7 @@ export class PlayerController {
   private mediaStopDurationSec = 0;
   private fullRouteData: object = emptyCollection();
   private lastStopId: string | null = null;
+  private panZoomLimits: Float64Array = new Float64Array(0);
   private stableFlightZooms = new Map<string, number>();
 
   constructor(private readonly map: MapLibreMap, private readonly callbacks: PlayerCallbacks = {}) {}
@@ -277,6 +278,7 @@ export class PlayerController {
     this.displayedPhotoStopBoost = null;
     this.displayedPhotoStopBoostTimelineSec = 0;
     this.tileZoomLevel = null;
+    this.panZoomLimits = new Float64Array(0);
     this.stableFlightZooms.clear();
   }
 
@@ -307,8 +309,14 @@ export class PlayerController {
     const activeMediaStop = Boolean(mapped.activeStopId && !isDayMarkerId(mapped.activeStopId));
     const stopChanged = displayStopId !== this.lastStopId;
     this.lastStopId = displayStopId;
+    // An end-of-trip photo can land exactly on the first overview sample.
+    // Use the destination frame until its dwell ends, keeping the same clock.
+    const position = mapped.routeTimeSec * this.plan.fps;
+    const index = Math.floor(position);
+    const atOverview = activeMediaStop && this.plan.frames[index]?.kind === 'OUTRO'
+      && this.plan.frames[index - 1]?.kind === 'TRAVEL';
     this.renderAtPosition(
-      mapped.routeTimeSec * this.plan.fps,
+      atOverview ? index - 1 : position,
       force || stopChanged || Boolean(mapped.activeStopId),
       displayStopId,
       activeMediaStop ? mapped.activeStopProgress : 0,
@@ -377,7 +385,12 @@ export class PlayerController {
       ? overviewZoom(frame, viewportAdjustment, this.zoomOffset)
       : applyUserZoomOffset(zoom + viewportAdjustment, this.zoomOffset);
     if (this.lockToPosition && frame.kind === 'TRAVEL') {
-      zoom = this.stabilizeZoom(zoom, this.timeSec);
+      const limit = this.panZoomLimit(clampedPosition);
+      const target = this.trackingZoom(frame, zoom, limit, viewportAdjustment);
+      zoom = this.stabilizeZoom(target, this.timeSec, activeMediaStop);
+      // A delayed zoom-out must not carry street magnification onto a fast leg.
+      zoom = Math.min(zoom, limit);
+      this.displayedZoom = zoom;
     } else {
       // Unlocked playback replays the already-smoothed planned zoom directly.
       // Only photo-specific overlays have their own smoothing above.
@@ -416,7 +429,11 @@ export class PlayerController {
       // As the map recedes, keep pan distance proportional to the visible
       // span. A linear geographic pan at street zoom can cross many screens.
       const span = blend.overview ? blend.from.zoom - zoom : 0;
-      const pan = span > 0.01 ? (2 ** (span * t) - 1) / (2 ** span - 1) : t;
+      // On entry from the overview, shrink the remaining screen-space
+      // distance as zoom grows. Geographic interpolation loses the head.
+      const zoomIn = zoom - blend.from.zoom;
+      const pan = span > 0.01 ? (2 ** (span * t) - 1) / (2 ** span - 1)
+        : !blend.position && zoomIn > 0 ? 1 - (1 - t) * 2 ** (-zoomIn * t) : t;
       center = interpolateCoordinate(blend.from.center, center, pan);
       zoom = lerp(blend.from.zoom, zoom, t);
       if (frame.kind === 'TRAVEL' && blend.position) {
@@ -542,7 +559,27 @@ export class PlayerController {
     return this.displayedPhotoStopBoost;
   }
 
-  private stabilizeZoom(targetZoom: number, timelineSec: number): number {
+  private panZoomLimit(position: number): number {
+    if (!this.panZoomLimits.length) return 17.3;
+    const index = Math.floor(position);
+    const a = this.panZoomLimits[index];
+    const next = this.plan?.frames[index + 1];
+    const b = next?.kind === 'TRAVEL' && !next.sceneBreak ? this.panZoomLimits[index + 1] : a;
+    // Allow less screen travel on the narrow map, while preserving user zoom.
+    const budget = this.mediaStopDurationSec > 0 ? 310 : 330;
+    return applyUserZoomOffset(lerp(a, b, position - index) + Math.log2(budget), this.zoomOffset);
+  }
+
+  private trackingZoom(frame: TravelFrame, zoom: number, limit: number, viewportAdjustment: number): number {
+    if (frame.cameraMode !== 'AUTO') return zoom;
+    // Long trips can inherit a distant view after a flight. Recover detail
+    // only where the measured motion leaves enough room on screen.
+    const detail = frame.mobilityClass === 'FLIGHT' ? clamp(-viewportAdjustment * 0.5, 0, 0.75)
+      : Math.min(0.75, Math.max(0, 8.5 + this.zoomOffset - zoom) * 0.55);
+    return Math.min(limit, zoom + detail);
+  }
+
+  private stabilizeZoom(targetZoom: number, timelineSec: number, holdingPhoto: boolean): number {
     const target = clamp(Number(targetZoom) || 0, 4, 17.3);
     if (this.displayedZoom === null || timelineSec + 0.001 < this.displayedZoomTimelineSec) {
       this.displayedZoom = target;
@@ -563,7 +600,9 @@ export class PlayerController {
 
     const zoomingOut = delta < 0;
     const tauSec = zoomingOut ? 0.70 : 1.25;
-    const maxRate = zoomingOut ? 0.78 : 0.62;
+    // The photo is stationary even when the incoming travel zoom was still
+    // catching up. Keep any residual zoom below half a level over a 3s stop.
+    const maxRate = holdingPhoto ? 0.095 : zoomingOut ? 0.78 : 0.62;
     const easedStep = delta * (1 - Math.exp(-dt / tauSec));
     const step = clamp(easedStep, -maxRate * dt, maxRate * dt);
     this.displayedZoom = clamp(this.displayedZoom + step, 4, 17.3);
@@ -602,6 +641,9 @@ export class PlayerController {
     zoom = frame.kind === 'OUTRO'
       ? overviewZoom(frame, viewportAdjustment, this.zoomOffset)
       : applyUserZoomOffset(zoom + viewportAdjustment, this.zoomOffset);
+    if (this.lockToPosition && frame.kind === 'TRAVEL') {
+      zoom = this.trackingZoom(frame, zoom, this.panZoomLimit(framePosition), viewportAdjustment);
+    }
     warmMapTilesAhead(this.map, center, zoom);
   }
 
@@ -626,6 +668,8 @@ export class PlayerController {
     const next = buildStopSchedule(stops, this.plan?.durationSec ?? 0);
     this.stops = next.stops;
     this.stopSchedule = next.schedule;
+    this.panZoomLimits = this.plan?.cameraMode === 'AUTO'
+      ? buildPanZoomLimits(this.plan, next.schedule) : new Float64Array(0);
     this.stopById = new Map(next.schedule.map(stop => [stop.id, stop]));
     this.stopDurationSec = next.totalDurationSec;
     this.mediaStopDurationSec = next.stops.reduce((sum, stop) =>
@@ -785,6 +829,46 @@ function interpolateCoordinate(a: Coordinate, b: Coordinate, mix: number): Coord
 
 function lerp(a: number, b: number, mix: number): number {
   return a + (b - a) * mix;
+}
+
+// In Mercator space the projected step scales by 2^zoom. Store the zoom
+// for one pixel/second, independent of viewport and preferences. The two
+// passes anticipate a fast edge and ease back after it without moving the
+// marker, modifying the route clock, or allocating frames for long holds.
+function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[]): Float64Array {
+  const limits = new Float64Array(plan.frames.length).fill(18);
+  let stopIndex = 0;
+  for (let i = 1; i < plan.frames.length; i++) {
+    const a = plan.frames[i - 1];
+    const b = plan.frames[i];
+    if (a.kind !== 'TRAVEL' || b.kind !== 'TRAVEL') continue;
+    if (framesDisconnected(plan, a, b)) continue;
+    const seconds = i / plan.fps;
+    while (stopIndex < schedule.length && schedule[stopIndex].atSec < seconds) stopIndex++;
+    const previous = schedule[stopIndex - 1];
+    const next = schedule[stopIndex];
+    // The derivative of the stop ramp u²(2-u) peaks at 4/3.
+    const ramp = (previous && seconds - previous.atSec <= 0.6) || (next && next.atSec - seconds <= 0.6);
+    const dx = shortestLongitudeDelta(a.position.lng, b.position.lng) / 360;
+    const dy = mercatorProject(b.position).y - mercatorProject(a.position).y;
+    const speed = Math.hypot(dx, dy) * 512 * plan.fps * (ramp ? 4 / 3 : 1);
+    if (speed > 0) {
+      const ceiling = -Math.log2(speed);
+      limits[i - 1] = Math.min(limits[i - 1], ceiling);
+      limits[i] = ceiling;
+    }
+  }
+  for (let i = limits.length - 2; i >= 0; i--) {
+    const next = plan.frames[i + 1];
+    if (next.kind === 'TRAVEL' && next.sceneBreak) continue;
+    limits[i] = Math.min(limits[i], limits[i + 1] + 0.72 / plan.fps);
+  }
+  for (let i = 1; i < limits.length; i++) {
+    const current = plan.frames[i];
+    if (current.kind === 'TRAVEL' && current.sceneBreak) continue;
+    limits[i] = Math.min(limits[i], limits[i - 1] + 0.55 / plan.fps);
+  }
+  return limits;
 }
 
 function buildStableFlightZooms(plan: PlaybackPlan): Map<string, number> {
