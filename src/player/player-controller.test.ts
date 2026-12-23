@@ -516,6 +516,21 @@ describe('playback continuity', () => {
     p.player.dispose();
   });
 
+  it('freezes a held video at its limit until the next scene starts', () => {
+    const p = playback();
+    p.player.loadPlan(simplePlan(), [
+      { id: 'clip', atSec: 0, durationSec: 5 },
+      { id: 'next', atSec: 0.5, durationSec: 3 }
+    ]);
+    for (const [time, id, elapsed, holding] of [
+      [4.75, 'clip', 4.75, false], [5.25, 'clip', 5, true], [5.5, 'next', 0, false]
+    ] as const) {
+      p.player.seek(time);
+      expect(p.onFrame.mock.calls.at(-1)!.slice(3)).toEqual([id, elapsed, holding]);
+    }
+    p.player.dispose();
+  });
+
   it('anticipates fast travel on either side of a photo without changing the stop clock', () => {
     const p = playback();
     const plan = simplePlan();
@@ -541,7 +556,7 @@ describe('playback continuity', () => {
         held.push(now.zoom);
       }
     }
-    expect(Math.max(...held) - Math.min(...held)).toBeLessThan(0.4);
+    expect(Math.max(...held) - Math.min(...held)).toBeLessThan(0.11);
     expect(p.player.getDuration()).toBe(9);
     p.player.dispose();
   });

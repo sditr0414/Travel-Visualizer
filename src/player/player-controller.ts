@@ -31,7 +31,7 @@ const COLORS: Record<MobilityClass, string> = {
 const cameraOwners = new WeakMap<MapLibreMap, PlayerController>();
 
 export interface PlayerCallbacks {
-  onFrame?: (frame: PlaybackFrame, frameIndex: number, timeSec: number, activeStopId: string | null, stopElapsedSec?: number) => void;
+  onFrame?: (frame: PlaybackFrame, frameIndex: number, timeSec: number, activeStopId: string | null, stopElapsedSec?: number, holding?: boolean) => void;
   onTransitionChange?: (message: string | null) => void;
   onComplete?: () => void;
 }
@@ -342,6 +342,9 @@ export class PlayerController {
     zoomMotion = 1
   ): void {
     if (!this.plan?.frames.length) return;
+    const stop = activeStopId ? this.stopById.get(activeStopId) : null;
+    const holding = Boolean(stop && this.timeSec >= stop.journeyEndSec);
+    const elapsed = stop ? clamp(this.timeSec - stop.journeyStartSec, 0, stop.durationSec) : 0;
     const clampedPosition = clamp(framePosition, 0, this.plan.frames.length - 1);
     if (!force && !this.transition && Math.abs(clampedPosition - this.framePosition) < 0.001) return;
     const baseIndex = Math.floor(clampedPosition);
@@ -393,7 +396,7 @@ export class PlayerController {
     if (this.lockToPosition && frame.kind === 'TRAVEL') {
       const limit = this.panZoomLimit(clampedPosition);
       const target = this.trackingZoom(frame, zoom, limit, viewportAdjustment);
-      zoom = this.stabilizeZoom(target, this.timeSec, zoomMotion);
+      zoom = this.stabilizeZoom(target, this.timeSec, zoomMotion, elapsed);
       // A delayed zoom-out must not carry street magnification onto a fast leg.
       zoom = Math.min(zoom, limit);
       this.displayedZoom = zoom;
@@ -494,9 +497,7 @@ export class PlayerController {
         this.setSource('route-progress', this.fullRouteData);
       }
     }
-    const stop = activeStopId ? this.stopById.get(activeStopId) : null;
-    const elapsed = stop ? clamp(this.timeSec - stop.journeyStartSec, 0, stop.durationSec) : 0;
-    this.callbacks.onFrame?.(zoom === frame.zoom ? frame : { ...frame, zoom }, baseIndex, this.timeSec, activeStopId, elapsed);
+    this.callbacks.onFrame?.(zoom === frame.zoom ? frame : { ...frame, zoom }, baseIndex, this.timeSec, activeStopId, elapsed, holding);
   }
 
   private cancelTransition(): void {
@@ -590,7 +591,7 @@ export class PlayerController {
     return Math.min(limit, zoom + detail);
   }
 
-  private stabilizeZoom(targetZoom: number, timelineSec: number, zoomMotion: number): number {
+  private stabilizeZoom(targetZoom: number, timelineSec: number, zoomMotion: number, stopElapsed: number): number {
     const target = clamp(Number(targetZoom) || 0, 4, 17.3);
     if (this.displayedZoom === null || timelineSec + 0.001 < this.displayedZoomTimelineSec) {
       this.displayedZoom = target;
@@ -606,9 +607,10 @@ export class PlayerController {
     const delta = target - this.displayedZoom;
     const zoomingOut = delta < 0;
     const tauSec = zoomingOut ? 0.70 : 1.25;
-    // The photo is stationary even when the incoming travel zoom was still
-    // catching up. Keep any residual zoom below half a level over a 3s stop.
-    const maxRate = lerp(0.095, zoomingOut ? 0.78 : 0.62, zoomMotion);
+    // Settle the incoming zoom within two seconds, even on a long video.
+    // The departure ramp takes over while the previous scene remains visible.
+    const residual = 0.095 * Math.max(0, 1 - stopElapsed / 2);
+    const maxRate = lerp(residual, zoomingOut ? 0.78 : 0.62, zoomMotion);
     if (Math.abs(delta) < Math.min(0.004, maxRate * dt)) {
       this.displayedZoom = target;
       return target;
@@ -862,14 +864,15 @@ function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[]): Floa
     const leaving = previous && seconds - previous.atSec <= STOP_RAMP_SEC;
     const arriving = next && next.atSec - seconds <= STOP_RAMP_SEC;
     const ramp = leaving || arriving;
-    if ((leaving && !isDayMarkerId(previous.id)) || (arriving && !isDayMarkerId(next.id))) ramps[i] = 1;
+    if (ramp) ramps[i] = 1;
+    const mediaRamp = (leaving && !isDayMarkerId(previous.id)) || (arriving && !isDayMarkerId(next.id));
     const dx = shortestLongitudeDelta(a.position.lng, b.position.lng) / 360;
     const dy = mercatorProject(b.position).y - mercatorProject(a.position).y;
     const speed = Math.hypot(dx, dy) * 512 * plan.fps * (ramp ? 4 / 3 : 1);
     if (speed > 0) {
       // A lower peak during stops also softens short high-speed legs
       // between two groups without changing the allocated travel time.
-      const ceiling = Math.log2((ramps[i] ? MEDIA_RAMP_BUDGET / MEDIA_PAN_BUDGET : 1) / speed);
+      const ceiling = Math.log2((mediaRamp ? MEDIA_RAMP_BUDGET / MEDIA_PAN_BUDGET : 1) / speed);
       limits[i - 1] = Math.min(limits[i - 1], ceiling);
       limits[i] = ceiling;
     }
@@ -940,7 +943,7 @@ function mapScheduledJourneyTime(timeSec: number, schedule: ScheduledStop[], rou
       routeTimeSec: clamp(stop.atSec, 0, routeDurationSec),
       activeStopId: stop.id,
       activeStopProgress: clamp((timeSec - stop.journeyStartSec) / duration, 0, 1),
-      zoomMotion: isDayMarkerId(stop.id) ? 1 : 0
+      zoomMotion: 0
     };
   }
   const routeTime = clamp(timeSec - (stop?.addedThroughSec ?? 0), 0, routeDurationSec);
@@ -948,8 +951,8 @@ function mapScheduledJourneyTime(timeSec: number, schedule: ScheduledStop[], rou
   // Match the zoom rate to the existing arrival/departure ramp. Work in
   // journey seconds so consecutive photos never briefly return to full speed.
   const distance = Math.min(
-    stop && !isDayMarkerId(stop.id) ? timeSec - stop.journeyEndSec : Infinity,
-    next && !isDayMarkerId(next.id) ? next.journeyStartSec - timeSec : Infinity
+    stop ? timeSec - stop.journeyEndSec : Infinity,
+    next ? next.journeyStartSec - timeSec : Infinity
   );
   const u = clamp(distance / STOP_RAMP_SEC, 0, 1);
   return {

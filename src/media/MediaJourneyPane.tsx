@@ -268,7 +268,11 @@ function MediaAsset({ item, url, preparedVideo, videoMode, videoMuted, playing, 
     const synchronize = () => {
       const duration = Number.isFinite(video.duration) ? video.duration : Infinity;
       const target = videoTargetTime(elapsedSec, duration, videoMode, video.currentTime);
-      const tolerance = playRequested ? 0.45 : 0.04;
+      // On pause, keep the decoded frame if it trails the clock by only
+      // a few frames. A tiny forward seek can force decoding a whole GOP.
+      // Explicit scrubbing while paused and backward seeks stay precise.
+      const pausing = !playRequested && !video.paused && target > video.currentTime;
+      const tolerance = playRequested ? 0.45 : pausing ? 0.15 : 0.04;
       if (video.readyState >= 1 && Math.abs(video.currentTime - target) > tolerance) video.currentTime = target;
       if (!playRequested || elapsedSec >= duration) video.pause();
       else if (video.paused && !blocked && !requesting) {

@@ -17,6 +17,12 @@ describe('media gap bridging', () => {
     expect(heldMediaStopId(24, stops)).toBeNull();
   });
 
+  it('keeps the day card visible for a sub-transition gap before the first photo', () => {
+    const day = { id: '__day__:2:2026-04-11', atSec: 9.8, durationSec: 2.5 };
+    expect(heldMediaStopId(9.9, [day, ...stops])).toBe(day.id);
+    expect(heldMediaStopId(10, [day, ...stops])).toBe('photo-a');
+  });
+
   it('does not bridge a photo across a day marker', () => {
     const withDayMarker = [
       { id: 'photo-a', atSec: 10, durationSec: 3 },

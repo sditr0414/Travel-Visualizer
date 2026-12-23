@@ -89,6 +89,7 @@ export function App({ workerClient }: AppProps) {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [excludedMedia, setExcludedMedia] = useState<Set<string>>(() => new Set());
   const [helpOpen, setHelpOpen] = useState(false);
+  const [holdingMedia, setHoldingMedia] = useState(false);
   const [activeStopElapsed, setActiveStopElapsed] = useState(0);
   const [cameraTransition, setCameraTransition] = useState<string | null>(null);
   const [mapNotice, setMapNotice] = useState<string | null>(null);
@@ -515,7 +516,7 @@ export function App({ workerClient }: AppProps) {
     const createController = (mode: JourneyMode, stops: PlaybackStop[]) => {
       const controller = new PlayerController(map, {
         onTransitionChange: message => { if (mode === journeyModeRef.current) setCameraTransition(message); },
-        onFrame: (frame, _frameIndex, timeSec, stopId, stopElapsedSec = 0) => {
+        onFrame: (frame, _frameIndex, timeSec, stopId, stopElapsedSec = 0, holding = false) => {
           playbackPositionsRef.current[mode] = timeSec;
           if (mode !== journeyModeRef.current) return;
           setRouteOverviewRequested(false);
@@ -544,6 +545,10 @@ export function App({ workerClient }: AppProps) {
               }
             }
           }
+          // The same scene can stay visible after its playback slot ends.
+          // Pause on the boundary even if the HUD refresh is throttled.
+          setHoldingMedia(holding);
+          if (holding) setActiveStopElapsed(stopElapsedSec);
           // A new video must never start with the previous photo's elapsed time.
           if (!sceneChanged && playersRef.current[mode]?.isPlaying() && timeSec > 0 && performance.now() - lastHudUpdateRef.current < 90) return;
           lastHudUpdateRef.current = performance.now();
@@ -1007,7 +1012,7 @@ export function App({ workerClient }: AppProps) {
           summary={showJourneySummary ? journeySummary : null}
           media={media}
           activeId={state.phase === 'ready' || state.phase === 'planning' ? null : activeMediaId}
-          playing={state.phase === 'playing'} elapsedSec={activeStopElapsed}
+          playing={state.phase === 'playing' && !holdingMedia} elapsedSec={activeStopElapsed}
           videoMode={videoMode}
           videoMuted={videoMuted}
           photoDisplaySec={photoDisplaySec}
