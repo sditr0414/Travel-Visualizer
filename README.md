@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://sditr0414.github.io/Travel-Visualizer/"><img src="docs/start.svg" width="208" height="46" alt="웹에서 바로 시작하기 ↗"></a>
+  <a href="https://sditr0414.github.io/Travel-Visualizer/"><img src="docs/start.svg" width="208" height="46" alt="웹에서 바로 시작하기"></a>
 </p>
 
 <p align="center">
