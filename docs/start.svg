@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="208" height="46" viewBox="0 0 208 46" role="img" aria-label="웹에서 바로 시작하기">
+  <rect x=".5" y=".5" width="207" height="45" rx="9" fill="#191d21" stroke="#4b5056"/>
+  <circle cx="25" cy="23" r="11" fill="#ff725d"/>
+  <path d="M22 17.8 30.2 23 22 28.2Z" fill="#191d21"/>
+  <text x="110" y="28.3" text-anchor="middle" font-family="Pretendard,Apple SD Gothic Neo,Malgun Gothic,Noto Sans KR,sans-serif" font-size="15" font-weight="600" fill="#fff9f5">웹에서 바로 시작하기</text>
+  <path d="M181 28l10-10m-9 0h9v9" fill="none" stroke="#ff8978" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
