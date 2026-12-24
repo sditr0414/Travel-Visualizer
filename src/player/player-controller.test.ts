@@ -531,6 +531,31 @@ describe('playback continuity', () => {
     p.player.dispose();
   });
 
+  it('recovers city detail after a fast leg on a compressed clock without exceeding the pan limit', () => {
+    const p = playback();
+    const plan = simplePlan();
+    const first = plan.frames[0];
+    if (first.kind !== 'TRAVEL') throw new Error('fixture shape changed');
+    plan.fps = 20;
+    plan.durationSec = plan.durationLimits.minSeconds;
+    plan.frames = Array.from({ length: plan.fps * plan.durationSec }, (_, i) => ({
+      ...first, timeSec: i / plan.fps, cameraMode: 'AUTO' as const,
+      lockedZoom: 7, modeTargetZoom: i < 20 ? 7 : 11,
+      position: { ...first.position, lng: 127 + 0.08 * Math.min(i, 20) }
+    }));
+    p.player.loadPlan(plan);
+    p.player.play();
+    for (let ms = 50; ms <= 5000; ms += 50) {
+      const old = p.jumpTo.mock.calls.at(-1)![0];
+      p.tick(ms);
+      const now = p.jumpTo.mock.calls.at(-1)![0];
+      expect(Math.abs(now.zoom - old.zoom)).toBeLessThan(0.04);
+      expect(Math.abs(now.center[0] - old.center[0]) * 512 * 2 ** now.zoom * plan.fps / 360).toBeLessThan(331);
+    }
+    expect(p.jumpTo.mock.calls.at(-1)![0].zoom).toBeGreaterThan(9);
+    p.player.dispose();
+  });
+
   it('anticipates fast travel on either side of a photo without changing the stop clock', () => {
     const p = playback();
     const plan = simplePlan();

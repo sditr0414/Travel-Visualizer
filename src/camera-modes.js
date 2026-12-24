@@ -41,8 +41,12 @@ export function applyCameraMode(plan, {
     desired[index], plan.segments[frame.segmentIndex], frame.longDistanceException, resolvedMode
   ));
 
-  const smoothed = smoothZoomTrajectoryByScene(travelFrames, desired, plan.fps || 60, resolvedMode);
-  const smoothedLocked = smoothZoomTrajectoryByScene(travelFrames, lockedDesired, plan.fps || 60, resolvedMode);
+  // In a condensed trip a fixed preview can include the next intercity
+  // leg for most of a city visit. Scale the preview with the travel clock.
+  const recommended = plan.durationLimits?.recommendedSeconds || plan.durationSec || 1;
+  const timeScale = resolvedMode === CameraMode.AUTO ? clamp((plan.durationSec || recommended) / recommended, 0.5, 1) : 1;
+  const smoothed = smoothZoomTrajectoryByScene(travelFrames, desired, plan.fps || 60, resolvedMode, timeScale);
+  const smoothedLocked = smoothZoomTrajectoryByScene(travelFrames, lockedDesired, plan.fps || 60, resolvedMode, timeScale);
   for (let index = 0; index < travelFrames.length; index += 1) {
     travelFrames[index].zoom = smoothed[index];
     travelFrames[index].lockedZoom = smoothedLocked[index];
@@ -134,13 +138,13 @@ function positionLockTargetZoom(baseZoom, segment, longDistanceException, mode) 
   return clamp(baseZoom - extra, 4, 17.3);
 }
 
-function smoothZoomTrajectoryByScene(frames, values, fps, mode) {
+function smoothZoomTrajectoryByScene(frames, values, fps, mode, timeScale) {
   const out = [...values];
   let start = 0;
   for (let index = 1; index <= frames.length; index += 1) {
     if (index === frames.length || frames[index].sceneId !== frames[start].sceneId) {
       const sceneSeconds = Math.max(1 / Math.max(1, fps), (index - start) / Math.max(1, fps));
-      const smoothed = smoothZoomTrajectory(values.slice(start, index), fps, mode, sceneSeconds);
+      const smoothed = smoothZoomTrajectory(values.slice(start, index), fps, mode, sceneSeconds, timeScale);
       for (let cursor = start; cursor < index; cursor += 1) out[cursor] = smoothed[cursor - start];
       start = index;
     }
@@ -148,12 +152,12 @@ function smoothZoomTrajectoryByScene(frames, values, fps, mode) {
   return out;
 }
 
-function smoothZoomTrajectory(values, fps, mode, totalSeconds) {
+function smoothZoomTrajectory(values, fps, mode, totalSeconds, timeScale) {
   if (values.length < 2) return [...values];
   const config = zoomMotionConfig(mode, totalSeconds);
-  let out = anticipateZoomOut(values, fps, config.previewSec, config.previewAllowance);
+  let out = anticipateZoomOut(values, fps, config.previewSec * timeScale, config.previewAllowance);
   out = kinematicZoomOutEnvelope(out, fps, config.maxVelocity, config.previewAllowance);
-  out = asymmetricSmooth(out, fps, config.zoomOutTau, config.zoomInTau);
+  out = asymmetricSmooth(out, fps, config.zoomOutTau, config.zoomInTau * timeScale);
   out = limitKinematics(out, fps, config.maxVelocity, config.maxAcceleration);
   out = suppressZoomReversals(out, fps, config.reversalHoldSec, config.reversalThreshold);
   out = smoothEma(out, config.finalTau, fps);

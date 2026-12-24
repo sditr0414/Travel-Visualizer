@@ -89,6 +89,7 @@ export class PlayerController {
   private mediaStopDurationSec = 0;
   private fullRouteData: object = emptyCollection();
   private lastStopId: string | null = null;
+  private compression = 0;
   private panZoomLimits: Float64Array = new Float64Array(0);
   private stableFlightZooms = new Map<string, number>();
 
@@ -101,6 +102,12 @@ export class PlayerController {
     this.lastFrame = null;
     this.lastGeometryPosition = -1;
     this.plan = plan;
+    // Keep the default trajectory intact. Only the interval from the
+    // recommended duration down to the slider minimum needs faster recovery.
+    const { minSeconds, recommendedSeconds } = plan.durationLimits;
+    this.compression = plan.cameraMode === 'AUTO'
+      ? clamp((recommendedSeconds - plan.durationSec) / Math.max(1, recommendedSeconds - minSeconds), 0, 1)
+      : 0;
     this.viewportOverride = null;
     this.timeSec = 0;
     this.frameIndex = -1;
@@ -421,7 +428,10 @@ export class PlayerController {
     if (this.playing && this.lastCamera && (gap > 30 || changesScene || beginsOverview)) {
       // The planned outro already eases toward the overview. Blending toward
       // that moving target a second time concentrates motion in the middle.
-      const duration = beginsOverview ? Math.min(3.2, this.plan.outroSec * 0.68) : 2;
+      // A closer locked arrival needs more time to reach the same overview.
+      // Leave at least 32% of the existing outro for the complete route.
+      const overviewSeconds = this.lockToPosition ? lerp(3.2, 4.4, this.compression) : 3.2;
+      const duration = beginsOverview ? Math.min(overviewSeconds, this.plan.outroSec * 0.68) : 2;
       this.beginTransition({ center, zoom }, !beginsOverview, duration, beginsOverview);
     }
     this.lastFrame = frame;
@@ -588,6 +598,11 @@ export class PlayerController {
     // only where the measured motion leaves enough room on screen.
     const detail = frame.mobilityClass === 'FLIGHT' ? clamp(-viewportAdjustment * 0.5, 0, 0.75)
       : Math.min(0.75, Math.max(0, 8.5 + this.zoomOffset - zoom) * 0.55);
+    // Recover toward the local target only within the measured pan limit.
+    if (this.compression && frame.modeTargetZoom != null && frame.mobilityClass !== 'FLIGHT' && !frame.longDistanceException) {
+      const local = frame.modeTargetZoom + viewportAdjustment + this.zoomOffset;
+      return Math.min(limit, Math.max(zoom + detail, lerp(zoom, local, this.compression)));
+    }
     return Math.min(limit, zoom + detail);
   }
 
@@ -606,11 +621,12 @@ export class PlayerController {
     const dt = clamp(elapsed, 1 / 240, 0.25);
     const delta = target - this.displayedZoom;
     const zoomingOut = delta < 0;
-    const tauSec = zoomingOut ? 0.70 : 1.25;
+    const tauSec = zoomingOut ? 0.70 : lerp(1.25, 0.42, this.compression);
     // Settle the incoming zoom within two seconds, even on a long video.
     // The departure ramp takes over while the previous scene remains visible.
     const residual = 0.095 * Math.max(0, 1 - stopElapsed / 2);
-    const maxRate = lerp(residual, zoomingOut ? 0.78 : 0.62, zoomMotion);
+    const travelRate = zoomingOut ? 0.78 : lerp(0.62, 0.74, this.compression);
+    const maxRate = lerp(residual, travelRate, zoomMotion);
     if (Math.abs(delta) < Math.min(0.004, maxRate * dt)) {
       this.displayedZoom = target;
       return target;
@@ -681,7 +697,7 @@ export class PlayerController {
     this.stops = next.stops;
     this.stopSchedule = next.schedule;
     this.panZoomLimits = this.plan?.cameraMode === 'AUTO'
-      ? buildPanZoomLimits(this.plan, next.schedule) : new Float64Array(0);
+      ? buildPanZoomLimits(this.plan, next.schedule, this.compression) : new Float64Array(0);
     this.stopById = new Map(next.schedule.map(stop => [stop.id, stop]));
     this.stopDurationSec = next.totalDurationSec;
     this.mediaStopDurationSec = next.stops.reduce((sum, stop) =>
@@ -847,7 +863,7 @@ function lerp(a: number, b: number, mix: number): number {
 // for one pixel/second, independent of viewport and preferences. The two
 // passes anticipate a fast edge and ease back after it without moving the
 // marker, modifying the route clock, or allocating frames for long holds.
-function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[]): Float64Array {
+function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[], compression: number): Float64Array {
   const limits = new Float64Array(plan.frames.length).fill(18);
   const ramps = new Uint8Array(plan.frames.length);
   let stopIndex = 0;
@@ -877,17 +893,19 @@ function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[]): Floa
       limits[i] = ceiling;
     }
   }
+  const zoomOut = lerp(0.72, 0.78, compression);
+  const zoomIn = lerp(0.55, 0.74, compression);
   for (let i = limits.length - 2; i >= 0; i--) {
     const next = plan.frames[i + 1];
     if (next.kind === 'TRAVEL' && next.sceneBreak) continue;
     // Compensate for the ramp derivative in both passes. Otherwise the
     // ceiling itself can force an abrupt zoom even on a smooth trajectory.
-    limits[i] = Math.min(limits[i], limits[i + 1] + (ramps[i + 1] ? 0.42 : 0.72) / plan.fps);
+    limits[i] = Math.min(limits[i], limits[i + 1] + (ramps[i + 1] ? 0.42 : zoomOut) / plan.fps);
   }
   for (let i = 1; i < limits.length; i++) {
     const current = plan.frames[i];
     if (current.kind === 'TRAVEL' && current.sceneBreak) continue;
-    limits[i] = Math.min(limits[i], limits[i - 1] + (ramps[i] ? 0.36 : 0.55) / plan.fps);
+    limits[i] = Math.min(limits[i], limits[i - 1] + (ramps[i] ? 0.36 : zoomIn) / plan.fps);
   }
   return limits;
 }
