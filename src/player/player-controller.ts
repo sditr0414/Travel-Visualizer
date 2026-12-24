@@ -8,6 +8,8 @@ import { movementPresentation } from '../domain/movement-presentation';
 
 const PHOTO_JOURNEY_BASE_ZOOM_BOOST = 0.62;
 const STOP_RAMP_SEC = 0.6;
+const COMPACT_FRAME_SEC = 0.024;
+const ROUTE_PAN_BUDGET = 330;
 const MEDIA_PAN_BUDGET = 310;
 const MEDIA_RAMP_BUDGET = 245;
 const TILE_WARMUP_LOOKAHEAD_SEC = 1.4;
@@ -60,6 +62,8 @@ export class PlayerController {
   private playing = false;
   private timeSec = 0;
   private lastTickAt = 0;
+  private frameInterval = 0;
+  private deferredSeconds = 0;
   private lastCamera: { center: Coordinate; zoom: number } | null = null;
   private lastFrame: PlaybackFrame | null = null;
   private transition: { from: { center: Coordinate; zoom: number }; position: Coordinate | null; overview: boolean; startSec: number; duration: number } | null = null;
@@ -91,6 +95,7 @@ export class PlayerController {
   private lastStopId: string | null = null;
   private compression = 0;
   private panZoomLimits: Float64Array = new Float64Array(0);
+  private screenZoomLimits: Float64Array = this.panZoomLimits;
   private stableFlightZooms = new Map<string, number>();
 
   constructor(private readonly map: MapLibreMap, private readonly callbacks: PlayerCallbacks = {}) {}
@@ -144,7 +149,7 @@ export class PlayerController {
     this.cancelTransition();
     this.replaceStops(stops);
     this.timeSec = clamp(remappedTimeSec, 0, this.getDuration());
-    this.lastTickAt = performance.now();
+    this.resetClock();
     if (options.render !== false) this.renderForTime(true);
     return this.timeSec;
   }
@@ -212,7 +217,7 @@ export class PlayerController {
       this.lastCamera = { center: { lng: actualCenter.lng, lat: actualCenter.lat }, zoom: actualZoom };
       this.beginTransition(destination, false, seekRemainingSec > 0 ? Math.max(0.18, seekRemainingSec) : 2);
     }
-    this.lastTickAt = performance.now();
+    this.resetClock();
     this.tick(performance.now());
   }
 
@@ -231,7 +236,7 @@ export class PlayerController {
     this.cancelTransition();
     this.lastFrame = null;
     this.timeSec = Math.max(0, Math.min(this.getDuration(), Number(seconds) || 0));
-    this.lastTickAt = performance.now();
+    this.resetClock();
     this.displayedZoom = null;
     this.displayedZoomTimelineSec = this.timeSec;
     this.displayedFreeJourneyZoomBoost = null;
@@ -290,6 +295,7 @@ export class PlayerController {
     this.displayedPhotoStopBoostTimelineSec = 0;
     this.tileZoomLevel = null;
     this.panZoomLimits = new Float64Array(0);
+    this.screenZoomLimits = this.panZoomLimits;
     this.stableFlightZooms.clear();
   }
 
@@ -297,12 +303,39 @@ export class PlayerController {
     return this.playing;
   }
 
+  private resetClock(): void {
+    this.lastTickAt = performance.now();
+    this.frameInterval = 0;
+    this.deferredSeconds = 0;
+  }
+
+  private frameDelta(now: number): number {
+    const elapsed = Math.max(0, (now - this.lastTickAt) / 1000);
+    this.lastTickAt = now;
+    const compact = this.screenPanBudget() < ROUTE_PAN_BUDGET;
+    if (elapsed > 0.25) {
+      this.deferredSeconds = 0;
+      return compact ? COMPACT_FRAME_SEC : 0.05;
+    }
+    const delta = Math.min(elapsed, 0.125);
+    if (!compact) {
+      this.frameInterval = 0;
+      this.deferredSeconds = 0;
+      return delta;
+    }
+    // Spread isolated missed frames over subsequent ticks. Follow the
+    // measured cadence so steady 10–30 Hz displays keep their normal clock.
+    const typical = this.frameInterval || delta;
+    if (delta > 0.002) this.frameInterval = lerp(typical, delta, 0.1);
+    const limit = Math.max(COMPACT_FRAME_SEC, typical * 1.25);
+    const step = Math.min(limit, delta + Math.min(this.deferredSeconds, delta * 0.04));
+    this.deferredSeconds = clamp(this.deferredSeconds + delta - step, 0, 0.1);
+    return step;
+  }
+
   private tick = (now: number): void => {
     if (!this.playing || !this.plan) return;
-    // Preserve elapsed time on slow displays, but skip catch-up after a long stall.
-    const elapsed = Math.max(0, (now - this.lastTickAt) / 1000);
-    const dt = elapsed > 0.25 ? 0.05 : Math.min(elapsed, 0.125);
-    this.lastTickAt = now;
+    const dt = this.frameDelta(now);
     this.timeSec = Math.min(this.timeSec + dt, this.getDuration());
     this.renderForTime();
     if (this.timeSec >= this.getDuration()) {
@@ -584,12 +617,17 @@ export class PlayerController {
   private panZoomLimit(position: number): number {
     if (!this.panZoomLimits.length) return 17.3;
     const index = Math.floor(position);
-    const a = this.panZoomLimits[index];
     const next = this.plan?.frames[index + 1];
-    const b = next?.kind === 'TRAVEL' && !next.sceneBreak ? this.panZoomLimits[index + 1] : a;
-    // Allow less screen travel on the narrow map, while preserving user zoom.
-    const budget = this.mediaStopDurationSec > 0 ? MEDIA_PAN_BUDGET : 330;
-    return applyUserZoomOffset(lerp(a, b, position - index) + Math.log2(budget), this.zoomOffset);
+    const end = next?.kind === 'TRAVEL' && !next.sceneBreak ? index + 1 : index;
+    const mix = position - index;
+    const budget = this.mediaStopDurationSec > 0 ? MEDIA_PAN_BUDGET : ROUTE_PAN_BUDGET;
+    const limit = lerp(this.panZoomLimits[index], this.panZoomLimits[end], mix) + Math.log2(budget);
+    // Use CSS pixels, including the destination size during a split change.
+    // Never compound the narrow-map limit with the arrival slowdown.
+    const screenBudget = this.screenPanBudget();
+    if (screenBudget >= budget) return applyUserZoomOffset(limit, this.zoomOffset);
+    const screenLimit = lerp(this.screenZoomLimits[index], this.screenZoomLimits[end], mix) + Math.log2(screenBudget);
+    return applyUserZoomOffset(Math.min(limit, screenLimit), this.zoomOffset);
   }
 
   private trackingZoom(frame: TravelFrame, zoom: number, limit: number, viewportAdjustment: number): number {
@@ -675,12 +713,25 @@ export class PlayerController {
     warmMapTilesAhead(this.map, center, zoom, this.lastCamera?.zoom);
   }
 
+  private cameraViewport(): { width: number; height: number } {
+    if (this.viewportOverride && performance.now() < this.viewportOverride.until) return this.viewportOverride;
+    const canvas = this.map.getCanvas?.();
+    return {
+      width: canvas?.clientWidth || this.plan?.viewportWidth || Infinity,
+      height: canvas?.clientHeight || this.plan?.viewportHeight || Infinity
+    };
+  }
+
+  private screenPanBudget(): number {
+    const { width, height } = this.cameraViewport();
+    // Keep motion near two thirds of the shorter side per second. A tiny
+    // split should not pull the camera farther back than a photo arrival.
+    return Math.max(MEDIA_RAMP_BUDGET, Math.min(width, height) * 0.64);
+  }
+
   private viewportZoomAdjustment(): number {
     if (!this.plan?.viewportWidth || !this.plan.viewportHeight) return 0;
-    const canvas = this.map.getCanvas();
-    const override = this.viewportOverride && performance.now() < this.viewportOverride.until ? this.viewportOverride : null;
-    const width = override?.width || canvas.clientWidth || this.plan.viewportWidth;
-    const height = override?.height || canvas.clientHeight || this.plan.viewportHeight;
+    const { width, height } = this.cameraViewport();
     return Math.log2(Math.min(width / this.plan.viewportWidth, height / this.plan.viewportHeight));
   }
 
@@ -696,12 +747,18 @@ export class PlayerController {
     const next = buildStopSchedule(stops, this.plan?.durationSec ?? 0);
     this.stops = next.stops;
     this.stopSchedule = next.schedule;
-    this.panZoomLimits = this.plan?.cameraMode === 'AUTO'
-      ? buildPanZoomLimits(this.plan, next.schedule, this.compression) : new Float64Array(0);
     this.stopById = new Map(next.schedule.map(stop => [stop.id, stop]));
     this.stopDurationSec = next.totalDurationSec;
     this.mediaStopDurationSec = next.stops.reduce((sum, stop) =>
       isDayMarkerId(stop.id) ? sum : sum + Math.max(0, Number(stop.durationSec) || 0), 0);
+    if (this.plan?.cameraMode === 'AUTO') {
+      const { limits, screen } = buildPanZoomLimits(this.plan, next.schedule, this.compression, this.mediaStopDurationSec > 0);
+      this.panZoomLimits = limits;
+      this.screenZoomLimits = screen;
+    } else {
+      this.panZoomLimits = new Float64Array(0);
+      this.screenZoomLimits = this.panZoomLimits;
+    }
     if (!this.mediaStopDurationSec) {
       this.displayedFreeJourneyZoomBoost = null;
       this.displayedFreeJourneyZoomBoostTimelineSec = this.timeSec;
@@ -863,8 +920,11 @@ function lerp(a: number, b: number, mix: number): number {
 // for one pixel/second, independent of viewport and preferences. The two
 // passes anticipate a fast edge and ease back after it without moving the
 // marker, modifying the route clock, or allocating frames for long holds.
-function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[], compression: number): Float64Array {
+function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[], compression: number, hasMedia: boolean) {
   const limits = new Float64Array(plan.frames.length).fill(18);
+  // Only photo journeys need a second ceiling. Share the projection
+  // work and keep both trajectories independent of live split sizes.
+  const screen = hasMedia ? limits.slice() : limits;
   const ramps = new Uint8Array(plan.frames.length);
   let stopIndex = 0;
   for (let i = 1; i < plan.frames.length; i++) {
@@ -888,7 +948,12 @@ function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[], compr
     if (speed > 0) {
       // A lower peak during stops also softens short high-speed legs
       // between two groups without changing the allocated travel time.
-      const ceiling = Math.log2((mediaRamp ? MEDIA_RAMP_BUDGET / MEDIA_PAN_BUDGET : 1) / speed);
+      const base = Math.log2(1 / speed);
+      if (hasMedia) {
+        screen[i - 1] = Math.min(screen[i - 1], base);
+        screen[i] = base;
+      }
+      const ceiling = mediaRamp ? base + Math.log2(MEDIA_RAMP_BUDGET / MEDIA_PAN_BUDGET) : base;
       limits[i - 1] = Math.min(limits[i - 1], ceiling);
       limits[i] = ceiling;
     }
@@ -900,14 +965,18 @@ function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[], compr
     if (next.kind === 'TRAVEL' && next.sceneBreak) continue;
     // Compensate for the ramp derivative in both passes. Otherwise the
     // ceiling itself can force an abrupt zoom even on a smooth trajectory.
-    limits[i] = Math.min(limits[i], limits[i + 1] + (ramps[i + 1] ? 0.42 : zoomOut) / plan.fps);
+    const step = (ramps[i + 1] ? 0.42 : zoomOut) / plan.fps;
+    limits[i] = Math.min(limits[i], limits[i + 1] + step);
+    if (hasMedia) screen[i] = Math.min(screen[i], screen[i + 1] + step);
   }
   for (let i = 1; i < limits.length; i++) {
     const current = plan.frames[i];
     if (current.kind === 'TRAVEL' && current.sceneBreak) continue;
-    limits[i] = Math.min(limits[i], limits[i - 1] + (ramps[i] ? 0.36 : zoomIn) / plan.fps);
+    const step = (ramps[i] ? 0.36 : zoomIn) / plan.fps;
+    limits[i] = Math.min(limits[i], limits[i - 1] + step);
+    if (hasMedia) screen[i] = Math.min(screen[i], screen[i - 1] + step);
   }
-  return limits;
+  return { limits, screen };
 }
 
 function buildStableFlightZooms(plan: PlaybackPlan): Map<string, number> {

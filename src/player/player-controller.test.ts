@@ -556,8 +556,35 @@ describe('playback continuity', () => {
     p.player.dispose();
   });
 
-  it('anticipates fast travel on either side of a photo without changing the stop clock', () => {
+  it('limits phone travel and resumes a blocked frame without a large jump', () => {
     const p = playback();
+    p.canvas.clientWidth = 390;
+    p.canvas.clientHeight = 844;
+    const plan = simplePlan();
+    const first = plan.frames[0];
+    if (first.kind !== 'TRAVEL') throw new Error('fixture shape changed');
+    plan.fps = 60;
+    plan.durationSec = 4;
+    plan.frames = Array.from({ length: 241 }, (_, i) => ({
+      ...first, timeSec: i / 60, cameraMode: 'AUTO' as const, lockedZoom: 13,
+      position: { ...first.position, lng: 127 + i * 0.001 }
+    }));
+    p.player.loadPlan(plan);
+    p.player.play();
+    for (const ms of [16, 32, 1032]) {
+      const old = p.jumpTo.mock.calls.at(-1)![0];
+      p.tick(ms);
+      const now = p.jumpTo.mock.calls.at(-1)![0];
+      const dx = Math.abs(now.center[0] - old.center[0]) * 512 * 2 ** now.zoom / 360;
+      expect(dx).toBeLessThan(ms === 1032 ? 6.1 : 4.1);
+      expect(dx).toBeGreaterThan(3.8);
+    }
+    p.player.dispose();
+  });
+
+  it.each([287, 800])('anticipates travel around photos on a %spx high map without stacking slowdowns', height => {
+    const p = playback();
+    p.canvas.clientHeight = height;
     const plan = simplePlan();
     const first = plan.frames[0];
     if (first.kind !== 'TRAVEL') throw new Error('fixture shape changed');
@@ -570,17 +597,21 @@ describe('playback continuity', () => {
     p.player.loadPlan(plan, [{ id: 'photo', atSec: 2, durationSec: 3 }]);
     p.player.play();
     const held: number[] = [];
+    let peakAtStop = 0;
     for (let ms = 50; ms <= 6000; ms += 50) {
       const old = p.jumpTo.mock.calls.at(-1)![0];
       p.tick(ms);
       const now = p.jumpTo.mock.calls.at(-1)![0];
       const speed = Math.abs(now.center[0] - old.center[0]) * 512 * 2 ** now.zoom * 20 / 360;
-      expect(speed).toBeLessThan(ms >= 1450 && ms <= 5600 ? 250 : 320);
+      const nearStop = ms >= 1450 && ms <= 5600;
+      if (nearStop) peakAtStop = Math.max(peakAtStop, speed);
+      expect(speed).toBeLessThan(nearStop || height === 287 ? 250 : 320);
       if (ms >= 2050 && ms < 5000) {
         expect(now.center[0]).toBeCloseTo(127.2, 6);
         held.push(now.zoom);
       }
     }
+    expect(peakAtStop).toBeGreaterThan(230);
     expect(Math.max(...held) - Math.min(...held)).toBeLessThan(0.11);
     expect(p.player.getDuration()).toBe(9);
     p.player.dispose();
@@ -684,17 +715,40 @@ describe('playback continuity', () => {
     p.player.dispose();
   });
 
-  it.each([10, 15, 30, 60, 120])('keeps elapsed time on a steady %s Hz display', hz => {
+  it.each([10, 15, 30, 60, 120].flatMap(hz => [390, 1000].map(width => ({ hz, width }))))(
+    'keeps elapsed time at $hz Hz on a $width px map', ({ hz, width }) => {
+      const p = playback();
+      p.canvas.clientWidth = width;
+      const plan = simplePlan();
+      plan.fps = 60;
+      plan.frames = Array.from({ length: 61 }, () => plan.frames[0]);
+      p.player.loadPlan(plan);
+      p.player.play();
+      for (let i = 1; i <= hz; i++) p.tick(i * 1000 / hz);
+      expect(p.onFrame.mock.calls.at(-1)?.[2]).toBeCloseTo(1, 6);
+      if (p.player.isPlaying()) p.tick(1010);
+      expect(p.player.isPlaying()).toBe(false);
+      p.player.dispose();
+    }
+  );
+
+  it('shares a missed phone frame across ticks and clears deferred time on seek', () => {
     const p = playback();
+    p.canvas.clientWidth = 390;
     const plan = simplePlan();
     plan.fps = 60;
     plan.frames = Array.from({ length: 61 }, () => plan.frames[0]);
     p.player.loadPlan(plan);
     p.player.play();
-    for (let i = 1; i <= hz; i++) p.tick(i * 1000 / hz);
-    expect(p.onFrame.mock.calls.at(-1)?.[2]).toBeCloseTo(1, 6);
-    if (p.player.isPlaying()) p.tick(1010);
-    expect(p.player.isPlaying()).toBe(false);
+    p.tick(10);
+    p.tick(60);
+    expect(p.onFrame.mock.calls.at(-1)?.[2]).toBeCloseTo(0.034, 6);
+    for (let ms = 70; ms <= 800; ms += 10) p.tick(ms);
+    expect(p.onFrame.mock.calls.at(-1)?.[2]).toBeCloseTo(0.8, 6);
+    p.tick(850);
+    p.player.seek(0.4);
+    p.tick(10);
+    expect(p.onFrame.mock.calls.at(-1)?.[2]).toBeCloseTo(0.41, 6);
     p.player.dispose();
   });
 
