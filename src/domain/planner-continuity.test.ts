@@ -1,3 +1,4 @@
+import { allocatePlaybackSeconds } from '../playback-pacing.js';
 import { buildPlaybackPlan, connectVisualGaps } from './planner';
 import type { AnalysisOptions, Movement, TravelFrame } from '../types';
 
@@ -32,6 +33,20 @@ const options: AnalysisOptions = {
 };
 
 describe('planner recording-gap continuity', () => {
+  it('keeps recorded travel visible when many short bridges would consume a whole day', () => {
+    const gap = { inferenceSource: 'visual-gap', distanceMeters: 100, weight: 1 };
+    const leg = { distanceMeters: 12000, weight: 4 };
+    const items = [...Array(12).fill(gap), leg, { ...leg, distanceMeters: 48000 }];
+    const seconds = allocatePlaybackSeconds(items, 3, 60);
+    expect(seconds.reduce((total: number, value: number) => total + value, 0)).toBeCloseTo(3, 9);
+    expect(Math.min(...seconds)).toBeGreaterThanOrEqual(2 / 60);
+    expect(seconds[12]).toBeGreaterThan(seconds[0]);
+    expect(seconds[13]).toBeGreaterThan(seconds[12]);
+    expect(seconds[12] + seconds[13]).toBeGreaterThan(1);
+    const tiny = allocatePlaybackSeconds(items, 0.1, 60);
+    for (const value of tiny) expect(value).toBeCloseTo(0.1 / items.length, 9);
+  });
+
   it('adds an inferred bridge for nearby consecutive coordinate disagreement', () => {
     const first = movement(
       Date.parse('2026-03-20T10:00:00+09:00'),

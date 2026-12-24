@@ -141,7 +141,22 @@ function allocateWithinDay(items, budget, fps) {
   let floors = items.map(item => Math.max(genericFloor, protectedLocalFloor(item)));
   const floorTotal = floors.reduce((sum, value) => sum + value, 0);
 
-  if (floorTotal > budget && floorTotal > 0) {
+  // A day with many recording gaps can spend its entire budget on the
+  // bridges, leaving long recorded legs just one or two frames each.
+  // Keep the common floor, then reserve most of the remaining time for
+  // motion weighted by distance and transport mode.
+  const base = genericFloor * items.length;
+  if (budget <= base) return allocateWeighted(items, budget, fps);
+  const reserved = base + (budget - base) / 3;
+  if (floorTotal > reserved && items.some(item => item.inferenceSource === 'visual-gap')) {
+    const scale = (reserved - base) / (floorTotal - base);
+    // Blend continuously into distance-based timing as protected floors
+    // run out of room. The unassigned remainder keeps the usual weights.
+    const distances = items.map(segmentDistanceKm);
+    const totalKm = distances.reduce((sum, km) => sum + km, 0);
+    const secondsPerKm = totalKm > 0 ? (1 - scale) * (budget - reserved) / totalKm : 0;
+    floors = floors.map((value, i) => genericFloor + (value - genericFloor) * scale + distances[i] * secondsPerKm);
+  } else if (floorTotal > budget && floorTotal > 0) {
     const scale = budget / floorTotal;
     floors = floors.map(value => value * scale);
   }
