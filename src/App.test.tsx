@@ -315,6 +315,26 @@ describe('App integration', () => {
     expect(screen.getByRole('button', { name: '경로 다시 만들기' })).toBeEnabled();
   });
 
+  it('restores the split and does not require rebuilding an already default plan', async () => {
+    const plan = { ...simplePlan(), durationSec: 175 };
+    const worker: TimelineWorkerPort = {
+      scan: vi.fn().mockResolvedValue({ startDate: '2026-04-10', endDate: '2026-04-11', semanticSegments: 4 }),
+      plan: vi.fn().mockResolvedValue({ trip: {}, plan }), cancel: vi.fn(), dispose: vi.fn()
+    };
+    render(<App workerClient={worker} />);
+    fireEvent.change(screen.getByLabelText('시작할 타임라인 파일 열기'), { target: { files: [timelineFile()] } });
+    await waitFor(() => expect(screen.getByRole('button', { name: '재생' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '사진 여정' }));
+    fireEvent.click(screen.getByText('여행 설정'));
+    const ratio = screen.getByRole('slider', { name: '지도·사진 화면 비율' });
+    const initial = (ratio as HTMLInputElement).value;
+    fireEvent.change(ratio, { target: { value: '65' } });
+    expect(ratio).toHaveValue('65');
+    fireEvent.click(screen.getByRole('button', { name: '기본 설정으로 되돌리기' }));
+    expect(ratio).toHaveValue(initial);
+    expect(screen.getByRole('button', { name: '경로 다시 만들기' })).toBeDisabled();
+  });
+
   it('keeps live camera settings out of rebuild state and rebuilds only after a planned camera change', async () => {
     const worker: TimelineWorkerPort = {
       scan: vi.fn().mockResolvedValue({ startDate: '2026-03-01', endDate: '2026-04-11', semanticSegments: 4 }),

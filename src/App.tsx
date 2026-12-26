@@ -307,18 +307,19 @@ export function App({ workerClient }: AppProps) {
     }
   }, [cameraMode, endDate, includeFlights, map, pacingMode, reportProgress, startDate, targetDurationSec, zoomOffset, pausePlayback, state.scan]);
 
-  const dayMarkerStops = useMemo<PlaybackStop[]>(() => showDayMarkers && state.plan
-    ? buildDayMarkerStops(state.plan, dayMarkerSec)
-    : [], [dayMarkerSec, showDayMarkers, state.plan]);
+  // Changing card duration never changes the route times of the day boundaries.
+  const dayMarkers = useMemo(() => showDayMarkers && state.plan
+    ? buildDayMarkerStops(state.plan, 1)
+    : [], [showDayMarkers, state.plan]);
 
   const photoPlaybackStops = useMemo<PlaybackStop[]>(() => [
-    ...dayMarkerStops,
+    ...dayMarkers.map(stop => ({ ...stop, durationSec: dayMarkerSec })),
     ...media.map(item => ({
       id: item.id,
       atSec: item.playbackSec,
       durationSec: item.kind === 'video' && videoMode === 'PLAY' ? videoMaxSec : photoDisplaySec
     }))
-  ], [dayMarkerStops, media, photoDisplaySec, videoMaxSec, videoMode]);
+  ], [dayMarkers, dayMarkerSec, media, photoDisplaySec, videoMaxSec, videoMode]);
 
   const photoDetailZoom = photoDetailZoomMode === 'AUTO' ? photoDetailZoomStrength : 0;
 
@@ -939,13 +940,17 @@ export function App({ workerClient }: AppProps) {
 
   const busy = state.phase === 'loading' || state.phase === 'planning' || mediaLoading || projectRestoring;
   const canPlay = Boolean(state.plan && map && !busy && !settingsOpen && !projectOpen);
+  const defaultDuration = state.plan
+    ? midpointDurationControlValue(state.plan.durationLimits.minSeconds, state.plan.durationLimits.maxSeconds)
+    : midpointDurationControlValue(45, 300);
+  const durationControlValue = targetDurationSec > 0 ? targetDurationSec : defaultDuration;
   const planNeedsRebuild = Boolean(state.scan && (!state.plan || !appliedPlanSettings || (
     startDate !== appliedPlanSettings.startDate
     || endDate !== appliedPlanSettings.endDate
     || includeFlights !== appliedPlanSettings.includeFlights
     || cameraMode !== appliedPlanSettings.cameraMode
     || pacingMode !== appliedPlanSettings.pacingMode
-    || targetDurationSec !== appliedPlanSettings.durationSec
+    || durationControlValue !== appliedPlanSettings.durationSec
   )));
   const routeSettingsChanged = (['cameraMode', 'pacingMode', 'includeFlights', 'lockToPosition', 'showFullRouteWhenPaused', 'showBottomScene'] as const)
     .filter(key => preferences[key] !== DEFAULT_PREFERENCES[key]).length;
@@ -956,11 +961,6 @@ export function App({ workerClient }: AppProps) {
       ? photoPlaybackStops.reduce((sum, stop) => sum + Math.max(0, stop.durationSec), 0)
       : 0)
     : Math.max(0, targetDurationSec);
-  const durationControlValue = targetDurationSec > 0
-    ? targetDurationSec
-    : state.plan
-      ? midpointDurationControlValue(state.plan.durationLimits.minSeconds, state.plan.durationLimits.maxSeconds)
-      : midpointDurationControlValue(45, 300);
   const playbackChromeClass = state.phase === 'playing'
     ? playbackChrome.visible ? 'playback-chrome-visible' : 'playback-chrome-hidden'
     : 'playback-chrome-visible';
@@ -1294,7 +1294,7 @@ export function App({ workerClient }: AppProps) {
             <button className="plan-button" type="button" onClick={() => void createPlan()} disabled={busy || !state.scan || !map || !planNeedsRebuild || !startDate || !endDate || startDate > endDate}>
               <Route size={16} /> {state.plan ? '경로 다시 만들기' : '경로 만들기'}
             </button>
-            <button className="settings-help-link" type="button" onClick={() => { resetPreferences(); setTargetDurationSec(0); durationCustomizedRef.current = false; }}>기본 설정으로 되돌리기</button>
+            <button className="settings-help-link" type="button" onClick={() => { resetPreferences(); minimizePhotoRoute(); setTargetDurationSec(0); durationCustomizedRef.current = false; }}>기본 설정으로 되돌리기</button>
           </div>
         </div>
       </details>}

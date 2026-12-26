@@ -172,7 +172,9 @@ export class PlayerController {
   }
 
   setLockToPosition(enabled: boolean): void {
+    const changed = this.lockToPosition !== enabled;
     this.lockToPosition = enabled;
+    if (changed && this.plan) this.updatePanLimits(this.plan);
     this.displayedZoom = null;
     this.displayedFreeJourneyZoomBoost = null;
     this.displayedFreeJourneyZoomBoostTimelineSec = this.timeSec;
@@ -441,8 +443,9 @@ export class PlayerController {
       zoom = Math.min(zoom, limit);
       this.displayedZoom = zoom;
     } else {
-      // Unlocked playback replays the already-smoothed planned zoom directly.
-      // Only photo-specific overlays have their own smoothing above.
+      // The free camera uses the planned trajectory directly, bounded by
+      // the same screen travel limits as the locked camera.
+      if (frame.kind === 'TRAVEL') zoom = Math.min(zoom, this.panZoomLimit(clampedPosition));
       this.displayedZoom = zoom;
       this.displayedZoomTimelineSec = this.timeSec;
     }
@@ -625,9 +628,10 @@ export class PlayerController {
     // Use CSS pixels, including the destination size during a split change.
     // Never compound the narrow-map limit with the arrival slowdown.
     const screenBudget = this.screenPanBudget();
-    if (screenBudget >= budget) return applyUserZoomOffset(limit, this.zoomOffset);
     const screenLimit = lerp(this.screenZoomLimits[index], this.screenZoomLimits[end], mix) + Math.log2(screenBudget);
-    return applyUserZoomOffset(Math.min(limit, screenLimit), this.zoomOffset);
+    // Positive zoom still applies to the target, not to the maximum pan
+    // speed. Otherwise +1.5 can nearly triple motion on a fast transfer.
+    return applyUserZoomOffset(Math.min(limit, screenLimit), Math.min(0, this.zoomOffset));
   }
 
   private trackingZoom(frame: TravelFrame, zoom: number, limit: number, viewportAdjustment: number): number {
@@ -707,8 +711,9 @@ export class PlayerController {
     zoom = frame.kind === 'OUTRO'
       ? overviewZoom(frame, viewportAdjustment, this.zoomOffset)
       : applyUserZoomOffset(zoom + viewportAdjustment, this.zoomOffset);
-    if (this.lockToPosition && frame.kind === 'TRAVEL') {
-      zoom = this.trackingZoom(frame, zoom, this.panZoomLimit(framePosition), viewportAdjustment);
+    if (frame.kind === 'TRAVEL') {
+      const limit = this.panZoomLimit(framePosition);
+      zoom = this.lockToPosition ? this.trackingZoom(frame, zoom, limit, viewportAdjustment) : Math.min(limit, zoom);
     }
     warmMapTilesAhead(this.map, center, zoom, this.lastCamera?.zoom);
   }
@@ -743,6 +748,12 @@ export class PlayerController {
     (this.map.getSource(id) as GeoJSONSource | undefined)?.setData(data as never);
   }
 
+  private updatePanLimits(plan: PlaybackPlan): void {
+    const { limits, screen } = buildPanZoomLimits(plan, this.stopSchedule, this.compression, this.mediaStopDurationSec > 0, this.lockToPosition);
+    this.panZoomLimits = limits;
+    this.screenZoomLimits = screen;
+  }
+
   private replaceStops(stops: PlaybackStop[]): void {
     const next = buildStopSchedule(stops, this.plan?.durationSec ?? 0);
     this.stops = next.stops;
@@ -751,14 +762,7 @@ export class PlayerController {
     this.stopDurationSec = next.totalDurationSec;
     this.mediaStopDurationSec = next.stops.reduce((sum, stop) =>
       isDayMarkerId(stop.id) ? sum : sum + Math.max(0, Number(stop.durationSec) || 0), 0);
-    if (this.plan?.cameraMode === 'AUTO') {
-      const { limits, screen } = buildPanZoomLimits(this.plan, next.schedule, this.compression, this.mediaStopDurationSec > 0);
-      this.panZoomLimits = limits;
-      this.screenZoomLimits = screen;
-    } else {
-      this.panZoomLimits = new Float64Array(0);
-      this.screenZoomLimits = this.panZoomLimits;
-    }
+    if (this.plan) this.updatePanLimits(this.plan);
     if (!this.mediaStopDurationSec) {
       this.displayedFreeJourneyZoomBoost = null;
       this.displayedFreeJourneyZoomBoostTimelineSec = this.timeSec;
@@ -920,7 +924,7 @@ function lerp(a: number, b: number, mix: number): number {
 // for one pixel/second, independent of viewport and preferences. The two
 // passes anticipate a fast edge and ease back after it without moving the
 // marker, modifying the route clock, or allocating frames for long holds.
-function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[], compression: number, hasMedia: boolean) {
+function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[], compression: number, hasMedia: boolean, locked: boolean) {
   const limits = new Float64Array(plan.frames.length).fill(18);
   // Only photo journeys need a second ceiling. Share the projection
   // work and keep both trajectories independent of live split sizes.
@@ -944,7 +948,13 @@ function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[], compr
     const mediaRamp = (leaving && !isDayMarkerId(previous.id)) || (arriving && !isDayMarkerId(next.id));
     const dx = shortestLongitudeDelta(a.position.lng, b.position.lng) / 360;
     const dy = mercatorProject(b.position).y - mercatorProject(a.position).y;
-    const speed = Math.hypot(dx, dy) * 512 * plan.fps * (ramp ? 4 / 3 : 1);
+    let distance = Math.hypot(dx, dy);
+    if (!locked) {
+      const cx = shortestLongitudeDelta(a.center.lng, b.center.lng) / 360;
+      const cy = mercatorProject(b.center).y - mercatorProject(a.center).y;
+      distance = Math.max(distance, Math.hypot(cx, cy));
+    }
+    const speed = distance * 512 * plan.fps * (ramp ? 4 / 3 : 1);
     if (speed > 0) {
       // A lower peak during stops also softens short high-speed legs
       // between two groups without changing the allocated travel time.

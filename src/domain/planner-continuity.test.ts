@@ -47,6 +47,20 @@ describe('planner recording-gap continuity', () => {
     for (const value of tiny) expect(value).toBeCloseTo(0.1 / items.length, 9);
   });
 
+  it('leaves camera time across an excluded flight while preserving total time and other flights', () => {
+    const transfer = { inferenceSource: 'visual-gap', inferred: true, hideRoute: true,
+      connectionBefore: 'excluded-flight', distanceMeters: 900000, weight: 1 };
+    const flight = { inference: { mobilityClass: 'FLIGHT' }, weight: 5 };
+    const local = { weight: 4 };
+    const items = [local, transfer, local, flight];
+    const seconds = allocatePlaybackSeconds(items, 8, 60, 'GLOBAL');
+    const ordinary = allocatePlaybackSeconds([local, { ...transfer, hideRoute: false }, local, flight], 8, 60, 'GLOBAL');
+    expect(seconds[1]).toBeGreaterThan(2);
+    expect(seconds[3]).toBeCloseTo(ordinary[3], 9);
+    expect(seconds[0]).toBeGreaterThan(0);
+    expect(seconds.reduce((a: number, b: number) => a + b, 0)).toBeCloseTo(8, 9);
+  });
+
   it('adds an inferred bridge for nearby consecutive coordinate disagreement', () => {
     const first = movement(
       Date.parse('2026-03-20T10:00:00+09:00'),

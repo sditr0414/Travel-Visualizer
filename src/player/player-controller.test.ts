@@ -556,6 +556,28 @@ describe('playback continuity', () => {
     p.player.dispose();
   });
 
+  it.each(['AUTO', 'DAY', 'SEGMENT'] as const)('keeps fast %s legs bounded at maximum zoom with and without tracking', mode => {
+    const p = playback();
+    const plan = simplePlan();
+    const first = plan.frames[0];
+    if (first.kind !== 'TRAVEL') throw new Error('fixture shape changed');
+    plan.cameraMode = mode;
+    plan.fps = 60;
+    plan.frames = Array.from({ length: 61 }, (_, i) => {
+      const position = { ...first.position, lng: 127 + i * 0.01 };
+      return { ...first, timeSec: i / 60, cameraMode: mode, position, center: position, lockedZoom: 12 };
+    });
+    p.player.loadPlan(plan);
+    p.player.setZoomOffset(1.5);
+    for (const lock of [true, false]) {
+      p.player.setLockToPosition(lock);
+      p.player.seek(0.5);
+      const zoom = p.jumpTo.mock.calls.at(-1)![0].zoom;
+      expect(0.01 * 512 * 2 ** zoom * plan.fps / 360).toBeLessThanOrEqual(331);
+    }
+    p.player.dispose();
+  });
+
   it('limits phone travel and resumes a blocked frame without a large jump', () => {
     const p = playback();
     p.canvas.clientWidth = 390;

@@ -5,6 +5,7 @@ export const PlaybackPacing = Object.freeze({
   GLOBAL: 'GLOBAL'
 });
 
+/** @param {import('./types').PacingMode} [mode] */
 export function allocatePlaybackSeconds(segments, movementBudgetSec, fps = 60, mode = PlaybackPacing.LOCAL_DAYS) {
   const items = Array.isArray(segments) ? segments : [];
   if (!items.length) return [];
@@ -12,6 +13,7 @@ export function allocatePlaybackSeconds(segments, movementBudgetSec, fps = 60, m
   const budget = Math.max(0, Number(movementBudgetSec) || 0);
   const safeFps = clamp(Math.round(Number(fps) || 60), 24, 120);
   const global = allocateWeighted(items, budget, safeFps);
+  if (mode === PlaybackPacing.GLOBAL) reserveHiddenTransfers(items, global, safeFps);
   if (mode === PlaybackPacing.GLOBAL || items.length < 2) return global;
 
   const flightIndices = [];
@@ -120,6 +122,30 @@ function groupLocalDays(items, indices) {
     current.push(index);
   }
   return groups;
+}
+
+// A hidden flight still needs camera travel time between its endpoints.
+// Reuse the bridge floor without borrowing from other bridges or flights.
+function reserveHiddenTransfers(items, seconds, fps) {
+  const minimum = 2 / fps;
+  let needed = 0;
+  let available = 0;
+  const changes = items.map((item, index) => {
+    if (item.hideRoute && item.connectionBefore === 'excluded-flight') {
+      const extra = Math.max(0, protectedLocalFloor(item) - seconds[index]);
+      needed += extra;
+      return extra;
+    }
+    if (item.inferred || item.inference?.mobilityClass === 'FLIGHT') return 0;
+    const spare = Math.max(0, seconds[index] - minimum);
+    available += spare;
+    return -spare;
+  });
+  if (!needed || !available) return;
+  const transfer = Math.min(needed, available / 2);
+  changes.forEach((change, index) => {
+    seconds[index] += change * transfer / (change > 0 ? needed : available);
+  });
 }
 
 function allocateWeighted(items, budget, fps) {
