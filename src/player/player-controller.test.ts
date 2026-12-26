@@ -500,6 +500,31 @@ describe('playback continuity', () => {
     p.player.dispose();
   });
 
+  it('allows more time for a distant opening pan without stretching playback', () => {
+    const p = playback();
+    const plan = simplePlan();
+    const first = plan.frames[0];
+    if (first.kind !== 'TRAVEL') throw new Error('fixture shape changed');
+    plan.durationSec = 5;
+    plan.fps = 20;
+    plan.frames = Array.from({ length: 101 }, (_, i) => ({ ...first, timeSec: i / 20 }));
+    p.player.loadPlan(plan);
+    const scale = 512 * 2 ** first.zoom / 360;
+    p.getCenter.mockReturnValue({ ...first.position, lng: first.position.lng - 480 / scale });
+    p.getZoom.mockReturnValue(first.zoom);
+    p.player.play();
+    let last = first.position.lng - 480 / scale;
+    for (let ms = 50; ms <= 3300; ms += 50) {
+      p.tick(ms);
+      const lng = p.jumpTo.mock.calls.at(-1)![0].center[0];
+      expect(Math.abs(lng - last) * scale * 20).toBeLessThan(240);
+      last = lng;
+    }
+    expect(last).toBeCloseTo(first.position.lng, 6);
+    expect(p.onFrame.mock.calls.at(-1)![2]).toBeCloseTo(3.3, 6);
+    p.player.dispose();
+  });
+
   it('keeps the starting point on screen while zooming from an overview', () => {
     const p = playback();
     const plan = simplePlan();
@@ -575,6 +600,32 @@ describe('playback continuity', () => {
       const zoom = p.jumpTo.mock.calls.at(-1)![0].zoom;
       expect(0.01 * 512 * 2 ** zoom * plan.fps / 360).toBeLessThanOrEqual(331);
     }
+    p.player.dispose();
+  });
+
+  it('anticipates a sharp reversal without cutting the corner or changing the clock', () => {
+    const p = playback();
+    const plan = simplePlan();
+    const first = plan.frames[0];
+    if (first.kind !== 'TRAVEL') throw new Error('fixture shape changed');
+    plan.fps = 60;
+    plan.durationSec = 6;
+    plan.frames = Array.from({ length: 361 }, (_, i) => ({
+      ...first, timeSec: i / 60, cameraMode: 'SEGMENT' as const, lockedZoom: 13,
+      position: { ...first.position, lng: 127 + 0.001 * (180 - Math.abs(i - 180)) }
+    }));
+    plan.cameraMode = 'SEGMENT';
+    p.player.loadPlan(plan);
+    const speedAt = (time: number) => {
+      p.player.seek(time);
+      const camera = p.jumpTo.mock.calls.at(-1)![0];
+      expect(camera.center[0]).toBeCloseTo(127 + Math.min(time, 6 - time) * 0.06, 6);
+      return 0.06 * 512 * 2 ** camera.zoom / 360;
+    };
+    expect(speedAt(0)).toBeGreaterThan(300);
+    expect(speedAt(3)).toBeLessThan(180);
+    expect(speedAt(6)).toBeGreaterThan(300);
+    expect(p.player.getDuration()).toBe(6);
     p.player.dispose();
   });
 
@@ -753,6 +804,22 @@ describe('playback continuity', () => {
       p.player.dispose();
     }
   );
+
+  it('spreads a missed frame on the 519px desktop split while preserving the clock', () => {
+    const p = playback();
+    p.canvas.clientWidth = 519;
+    const plan = simplePlan();
+    plan.fps = 60;
+    plan.frames = Array.from({ length: 61 }, () => plan.frames[0]);
+    p.player.loadPlan(plan);
+    p.player.play();
+    p.tick(7);
+    p.tick(48.6);
+    expect(p.onFrame.mock.calls.at(-1)![2] - 0.007).toBeCloseTo(1 / 60, 6);
+    for (let ms = 56; ms <= 800; ms += 8) p.tick(ms);
+    expect(p.onFrame.mock.calls.at(-1)![2]).toBeCloseTo(0.8, 6);
+    p.player.dispose();
+  });
 
   it('shares a missed phone frame across ticks and clears deferred time on seek', () => {
     const p = playback();

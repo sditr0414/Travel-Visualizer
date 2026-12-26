@@ -12,6 +12,10 @@ const COMPACT_FRAME_SEC = 0.024;
 const ROUTE_PAN_BUDGET = 330;
 const MEDIA_PAN_BUDGET = 310;
 const MEDIA_RAMP_BUDGET = 245;
+const HIDDEN_PAN_BUDGET = 230;
+// Extra turn protection alone must not push an already wide view down
+// to the travel zoom floor (4). Ordinary speed limits still take priority.
+const TURN_ZOOM_FLOOR = 4.25;
 const TILE_WARMUP_LOOKAHEAD_SEC = 1.4;
 const TILE_ZOOM_HYSTERESIS = 0.07;
 const ZOOM_OFFSET_MIN = -1.5;
@@ -217,7 +221,13 @@ export class PlayerController {
       (seekRemainingSec > 0 || haversineMeters(actualCenter, this.lastCamera.center) > 5 || Math.abs(actualZoom - this.lastCamera.zoom) > 0.05)) {
       const destination = this.lastCamera;
       this.lastCamera = { center: { lng: actualCenter.lng, lat: actualCenter.lat }, zoom: actualZoom };
-      this.beginTransition(destination, false, seekRemainingSec > 0 ? Math.max(0.18, seekRemainingSec) : 2);
+      // A wide overview can place the starting point hundreds of pixels
+      // away. Give that opening pan more time without delaying playback.
+      const dx = shortestLongitudeDelta(actualCenter.lng, destination.center.lng) / 360;
+      const dy = mercatorProject(destination.center).y - mercatorProject(actualCenter).y;
+      const distancePx = Math.hypot(dx, dy) * 512 * 2 ** actualZoom;
+      const duration = this.timeSec === 0 ? clamp(distancePx / 150, 2, 3.2) : 2;
+      this.beginTransition(destination, false, seekRemainingSec > 0 ? Math.max(0.18, seekRemainingSec) : duration);
     }
     this.resetClock();
     this.tick(performance.now());
@@ -320,16 +330,12 @@ export class PlayerController {
       return compact ? COMPACT_FRAME_SEC : 0.05;
     }
     const delta = Math.min(elapsed, 0.125);
-    if (!compact) {
-      this.frameInterval = 0;
-      this.deferredSeconds = 0;
-      return delta;
-    }
-    // Spread isolated missed frames over subsequent ticks. Follow the
-    // measured cadence so steady 10–30 Hz displays keep their normal clock.
+    // A dropped frame also makes the map jump on desktop, including
+    // splits just above the compact width. Follow the measured cadence
+    // so steady 10–30 Hz displays keep their normal clock.
     const typical = this.frameInterval || delta;
     if (delta > 0.002) this.frameInterval = lerp(typical, delta, 0.1);
-    const limit = Math.max(COMPACT_FRAME_SEC, typical * 1.25);
+    const limit = Math.max(compact ? COMPACT_FRAME_SEC : 1 / 60, typical * 1.25);
     const step = Math.min(limit, delta + Math.min(this.deferredSeconds, delta * 0.04));
     this.deferredSeconds = clamp(this.deferredSeconds + delta - step, 0, 0.1);
     return step;
@@ -931,11 +937,15 @@ function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[], compr
   const screen = hasMedia ? limits.slice() : limits;
   const ramps = new Uint8Array(plan.frames.length);
   let stopIndex = 0;
+  let previousDx = 0;
+  let previousDy = 0;
   for (let i = 1; i < plan.frames.length; i++) {
     const a = plan.frames[i - 1];
     const b = plan.frames[i];
-    if (a.kind !== 'TRAVEL' || b.kind !== 'TRAVEL') continue;
-    if (framesDisconnected(plan, a, b)) continue;
+    if (a.kind !== 'TRAVEL' || b.kind !== 'TRAVEL' || framesDisconnected(plan, a, b)) {
+      previousDx = previousDy = 0;
+      continue;
+    }
     const seconds = i / plan.fps;
     while (stopIndex < schedule.length && schedule[stopIndex].atSec < seconds) stopIndex++;
     const previous = schedule[stopIndex - 1];
@@ -949,12 +959,20 @@ function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[], compr
     const dx = shortestLongitudeDelta(a.position.lng, b.position.lng) / 360;
     const dy = mercatorProject(b.position).y - mercatorProject(a.position).y;
     let distance = Math.hypot(dx, dy);
+    // A reversal can be jarring even when both edges respect the speed
+    // limit. Anticipate the change of velocity without cutting the corner.
+    const change = locked && (previousDx || previousDy)
+      ? Math.hypot(dx - previousDx, dy - previousDy) : 0;
+    previousDx = dx;
+    previousDy = dy;
     if (!locked) {
       const cx = shortestLongitudeDelta(a.center.lng, b.center.lng) / 360;
       const cy = mercatorProject(b.center).y - mercatorProject(a.center).y;
       distance = Math.max(distance, Math.hypot(cx, cy));
     }
-    const speed = distance * 512 * plan.fps * (ramp ? 4 / 3 : 1);
+    const scale = 512 * plan.fps * (ramp ? 4 / 3 : 1);
+    const turn = Math.min(change * scale * 1.1, MEDIA_RAMP_BUDGET / 2 ** TURN_ZOOM_FLOOR);
+    const speed = Math.max(distance * scale, turn);
     if (speed > 0) {
       // A lower peak during stops also softens short high-speed legs
       // between two groups without changing the allocated travel time.
@@ -963,7 +981,11 @@ function buildPanZoomLimits(plan: PlaybackPlan, schedule: ScheduledStop[], compr
         screen[i - 1] = Math.min(screen[i - 1], base);
         screen[i] = base;
       }
-      const ceiling = mediaRamp ? base + Math.log2(MEDIA_RAMP_BUDGET / MEDIA_PAN_BUDGET) : base;
+      // Use one limit on hidden transfers, including photo arrivals.
+      const budget = hasMedia ? MEDIA_PAN_BUDGET : ROUTE_PAN_BUDGET;
+      const peak = plan.segments[b.segmentIndex]?.hideRoute ? HIDDEN_PAN_BUDGET
+        : mediaRamp ? MEDIA_RAMP_BUDGET : budget;
+      const ceiling = base + Math.log2(peak / budget);
       limits[i - 1] = Math.min(limits[i - 1], ceiling);
       limits[i] = ceiling;
     }
